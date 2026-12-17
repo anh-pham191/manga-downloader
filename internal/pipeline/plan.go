@@ -58,3 +58,15 @@ func Plan(mode Mode, chapters []site.Chapter, insp archive.Inspection, width int
 	}
 	return out
 }
+
+// withoutRender drops the comments-only tasks, for a site with no
+// comments: an archived chapter then counts as complete.
+func withoutRender(tasks []Task) []Task {
+	out := tasks[:0:0]
+	for _, t := range tasks {
+		if t.Kind != Render {
+			out = append(out, t)
+		}
+	}
+	return out
+}

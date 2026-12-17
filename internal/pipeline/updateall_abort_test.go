@@ -1,0 +1,97 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/anhpham/downloader/internal/fetcher"
+	"github.com/anhpham/downloader/internal/pdfpages"
+	"github.com/anhpham/downloader/internal/registry"
+	"github.com/anhpham/downloader/internal/site"
+	"github.com/anhpham/downloader/internal/siteresolve"
+)
+
+// otherKindRun runs UpdateAll over mixedReg, where the other-kind entry
+// ("0-other", first in order) fails with otherErr and both source
+// entries succeed. It returns the names that ran and the result.
+func otherKindRun(t *testing.T, otherErr error) ([]string, UpdateAllResult, error) {
+	t.Helper()
+	reg := mixedReg(t)
+	var ran []string
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
+		Root: reg.Root(), Registry: reg,
+		Fetcher: nopFetcher{},
+		Resolve: byKind(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}, func(e registry.Entry) (siteresolve.Adapter, error) {
+			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: siteresolve.Kind(e.Kind)}, nil
+		}),
+		Runner: func(_ context.Context, o Opts) (Result, error) {
+			ran = append(ran, o.Name)
+			if o.Name == "0-other" {
+				return Result{}, otherErr
+			}
+			return Result{NewChapters: 1}, nil
+		},
+	})
+	return ran, res, err
+}
+
+func TestUpdateAll_OtherKind403FailsThatEntryOnly(t *testing.T) {
+	ran, res, err := otherKindRun(t, fmt.Errorf("list chapters: %w", fetcher.ErrCloudflareExpired))
+	if err != nil {
+		t.Fatalf("a 403 on a site the cookie is not for must not abort the run: %v", err)
+	}
+	if len(ran) != 3 {
+		t.Fatalf("ran %v, want every entry", ran)
+	}
+	for _, o := range res.Outcomes {
+		want := "ok"
+		if o.Name == "0-other" {
+			want = "failed"
+		}
+		if o.Status != want {
+			t.Errorf("%s: status %q, want %q", o.Name, o.Status, want)
+		}
+	}
+}
+
+func TestUpdateAll_OtherKindToolsMissingFailsThatEntryOnly(t *testing.T) {
+	ran, res, err := otherKindRun(t, fmt.Errorf("check tools: %w", pdfpages.ErrToolsMissing))
+	if err != nil {
+		t.Fatalf("missing poppler must not stop the source entries: %v", err)
+	}
+	if len(ran) != 3 {
+		t.Fatalf("ran %v, want every entry", ran)
+	}
+	for _, o := range res.Outcomes {
+		if o.Name == "0-other" && (o.Status != "failed" || !errors.Is(o.Err, pdfpages.ErrToolsMissing)) {
+			t.Fatalf("other-kind outcome = %+v, want failed with ErrToolsMissing", o)
+		}
+	}
+}
+
+func TestUpdateAll_Source403StillStopsTheRun(t *testing.T) {
+	reg := mixedReg(t)
+	var ran []string
+	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+		Root: reg.Root(), Registry: reg,
+		Fetcher: nopFetcher{},
+		Resolve: byKind(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}, func(e registry.Entry) (siteresolve.Adapter, error) {
+			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: siteresolve.Kind(e.Kind)}, nil
+		}),
+		Runner: func(_ context.Context, o Opts) (Result, error) {
+			ran = append(ran, o.Name)
+			if o.Name == "A" {
+				return Result{}, fetcher.ErrCloudflareExpired
+			}
+			return Result{}, nil
+		},
+	})
+	if !errors.Is(err, fetcher.ErrCloudflareExpired) {
+		t.Fatalf("err = %v, want Cloudflare expiry", err)
+	}
+	if len(ran) != 2 || ran[1] != "A" {
+		t.Fatalf("ran %v, want 0-other then A, then stop", ran)
+	}
+}

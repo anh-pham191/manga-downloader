@@ -34,6 +34,13 @@ type Opts struct {
 	Verbose         bool
 	RefreshComments bool
 	Logger          *log.Logger
+	// NoComments is set for a site with no comments page: no chapter
+	// gets a comments page and sync-comments does nothing. The zero
+	// value keeps comments on.
+	NoComments bool
+	// Preflight checks for any tools the site needs beyond the AVIF
+	// encoder. It runs once, only when there is work. nil means none.
+	Preflight func() error
 }
 
 var (
@@ -57,6 +64,12 @@ func Run(ctx context.Context, opts Opts) error {
 // RunResult is Run plus a count of what changed.
 func RunResult(ctx context.Context, opts Opts) (Result, error) {
 	var res Result
+	if opts.Mode == SyncComments && opts.NoComments {
+		if opts.Logger != nil {
+			opts.Logger.Println("this site has no comments; nothing to do")
+		}
+		return res, nil
+	}
 	cbzPath := filepath.Join(opts.Root, opts.Name+".cbz")
 	lockPath := filepath.Join(opts.Root, opts.Name+".cbz.lock")
 	if err := os.MkdirAll(opts.Root, 0o755); err != nil {
@@ -117,6 +130,9 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 	} else {
 		tasks = Plan(opts.Mode, chapters, insp, effectiveWidth, opts.RefreshComments)
 	}
+	if opts.NoComments {
+		tasks = withoutRender(tasks)
+	}
 
 	if len(tasks) == 0 {
 		if opts.Logger != nil {
@@ -128,6 +144,11 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 	// Fail once, before downloading any pages, rather than once per chapter.
 	if err := pageformat.CheckEncoder(); err != nil {
 		return res, fmt.Errorf("check encoder: %w", err)
+	}
+	if opts.Preflight != nil {
+		if err := opts.Preflight(); err != nil {
+			return res, fmt.Errorf("check tools: %w", err)
+		}
 	}
 
 	scratchRoot := filepath.Join(opts.Root, "."+opts.Name+".scratch")
@@ -259,7 +280,7 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fet
 	)
 	if t.Kind == Both {
 		ch := site.Chapter{Number: t.Number, URL: t.URL}
-		miss, err := downloader.FetchChapterImages(ctx, ch, chDir, opts.Fetcher)
+		miss, err := downloader.FetchChapterImages(ctx, opts.Site, ch, chDir, opts.Fetcher)
 		if err != nil {
 			return 0, fmt.Errorf("fetch images %s: %w", t.Folder, err)
 		}
@@ -275,22 +296,8 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fet
 		}
 	}
 
-	cs, err := comments.Scrape(ctx, t.URL, opts.Fetcher)
-	if err != nil {
-		return 0, fmt.Errorf("scrape %s: %w", t.Folder, err)
-	}
-	if len(cs) > 0 {
-		// Rendered as PNG under the legacy name; ConvertDir turns it into
-		// layout.CommentsFilename (zzz-comments.avif) with the pages.
-		f, err := os.Create(filepath.Join(chDir, layout.LegacyCommentsFilename))
-		if err != nil {
-			return 0, err
-		}
-		if err := comments.Render(cs, f); err != nil {
-			f.Close()
-			return 0, fmt.Errorf("render %s: %w", t.Folder, err)
-		}
-		if err := f.Close(); err != nil {
+	if !opts.NoComments {
+		if err := writeComments(ctx, t, chDir, opts); err != nil {
 			return 0, err
 		}
 	}
@@ -314,6 +321,29 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fet
 
 	// .ok marker LAST.
 	return missing, os.WriteFile(filepath.Join(chDir, ".ok"), nil, 0o644)
+}
+
+// writeComments scrapes the chapter's comments and renders them as PNG
+// under the legacy name; ConvertDir turns it into
+// layout.CommentsFilename (zzz-comments.avif) with the pages. A chapter
+// with no comments gets no comments page.
+func writeComments(ctx context.Context, t Task, chDir string, opts Opts) error {
+	cs, err := comments.Scrape(ctx, t.URL, opts.Fetcher)
+	if err != nil {
+		return fmt.Errorf("scrape %s: %w", t.Folder, err)
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+	f, err := os.Create(filepath.Join(chDir, layout.LegacyCommentsFilename))
+	if err != nil {
+		return err
+	}
+	if err := comments.Render(cs, f); err != nil {
+		f.Close()
+		return fmt.Errorf("render %s: %w", t.Folder, err)
+	}
+	return f.Close()
 }
 
 // countImagePages counts the image pages FetchChapterImages left in

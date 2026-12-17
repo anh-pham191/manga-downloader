@@ -11,15 +11,18 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/registry"
-	"github.com/anhpham/downloader/internal/site"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 var ErrDomainMoved = errors.New("source host unreachable; domain may have moved")
 
 type UpdateAllOpts struct {
-	Root        string
-	Registry    *registry.Registry
-	Site        site.Site
+	Root     string
+	Registry *registry.Registry
+	// Resolve gives the adapter an entry runs with; the preflight probes
+	// the first source entry through it too. nil means siteresolve.For
+	// on the entry's kind, with Fetcher and Logger.
+	Resolve     func(registry.Entry) (siteresolve.Adapter, error)
 	Fetcher     fetcher.Fetcher
 	Concurrency int
 	Logger      *log.Logger
@@ -52,6 +55,9 @@ func (o *UpdateAllOpts) logf(format string, args ...any) {
 
 // UpdateAll runs Resume for every registered manga, after a preflight
 // that separates "Cloudflare token expired" from "site moved domains".
+// The preflight probes the first active source entry, and a domain move
+// rewrites the host of every source entry, leaving other kinds alone;
+// with no source entry there is no preflight.
 func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 	var res UpdateAllResult
 	names := o.Registry.Names()
@@ -76,49 +82,9 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		runner = RunResult
 	}
 
-	// --- preflight on the first entry -------------------------------
-	first, _ := o.Registry.Get(active[0])
-	if _, err := o.Site.ListChapters(ctx, first.URL); err != nil {
-		switch fetcher.Classify(err) {
-		case fetcher.KindCloudflare:
+	if probe, ok := FirstSourceEntry(o.Registry); ok {
+		if err := o.preflight(ctx, probe, &res); err != nil {
 			return res, err
-		case fetcher.KindHostUnreachable:
-			oldHost := hostOf(first.URL)
-			o.logf("preflight: %s unreachable: %v", oldHost, err)
-			if o.AskDomain == nil {
-				return res, fmt.Errorf("%w: %v", ErrDomainMoved, err)
-			}
-			newHost := o.AskDomain(oldHost, err)
-			if newHost == "" {
-				return res, fmt.Errorf("%w: %v", ErrDomainMoved, err)
-			}
-			candidate, cerr := registry.SwapHost(first.URL, newHost)
-			if cerr != nil {
-				return res, fmt.Errorf("%w: %v", ErrDomainMoved, cerr)
-			}
-			if _, verr := o.Site.ListChapters(ctx, candidate); verr != nil {
-				if fetcher.Classify(verr) == fetcher.KindCloudflare {
-					return res, verr
-				}
-				return res, fmt.Errorf("%w: new host %s also failed: %v", ErrDomainMoved, newHost, verr)
-			}
-			if _, rerr := o.Registry.RewriteHost(newHost); rerr != nil {
-				return res, rerr
-			}
-			if serr := o.Registry.Save(); serr != nil {
-				return res, fmt.Errorf("save registry after host rewrite: %w", serr)
-			}
-			res.DomainMoved, res.NewHost = true, hostOf(candidate)
-			o.logf("registry rewritten to host %s", res.NewHost)
-		default:
-			// Deliberate deviation from spec §3 step 2: the spec's preflight
-			// retries up to 3 registry entries before giving up. We don't,
-			// because a non-transport, non-Cloudflare error can never trigger
-			// a domain prompt here (only KindHostUnreachable does), so there
-			// is nothing a retry loop would accomplish beyond what the
-			// per-manga loop below already does for every entry. Fall
-			// through and let it record this one.
-			o.logf("preflight: %s: %v", active[0], err)
 		}
 	}
 
@@ -131,15 +97,24 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 			res.Outcomes = append(res.Outcomes, out)
 			continue
 		}
+		adapter, err := o.adapterFor(e)
+		if err != nil {
+			out.Status, out.Err = "failed", err
+			o.logf("%s: %s: %v", name, out.Status, err)
+			res.Outcomes = append(res.Outcomes, out)
+			continue
+		}
 		r, err := runner(ctx, Opts{
 			Mode:        Resume,
 			MangaURL:    e.URL,
 			Root:        o.Root,
 			Name:        name,
 			Concurrency: o.Concurrency,
-			Site:        o.Site,
+			Site:        adapter.Site,
 			Fetcher:     o.Fetcher,
 			Logger:      o.Logger,
+			NoComments:  adapter.NoComments,
+			Preflight:   adapter.Preflight,
 		})
 		out.NewChapters = r.NewChapters
 		out.MissingImages = r.MissingImages
@@ -147,7 +122,7 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		case err == nil:
 			out.Status = "ok"
 			o.Registry.Touch(name, now())
-		case errors.Is(err, fetcher.ErrCloudflareExpired), errors.Is(err, pageformat.ErrEncoderMissing):
+		case abortsRun(adapter, err):
 			// Every later manga would fail the same way.
 			out.Status, out.Err = "failed", err
 			res.Outcomes = append(res.Outcomes, out)
@@ -169,6 +144,101 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		return res, fmt.Errorf("save registry: %w", err)
 	}
 	return res, nil
+}
+
+// FirstSourceEntry names the first active registry entry on the
+// original source site: the entry the User-Agent and domain-move
+// probes use. ok is false when there is none.
+func FirstSourceEntry(reg *registry.Registry) (name string, ok bool) {
+	for _, n := range reg.ActiveNames() {
+		if e, _ := reg.Get(n); isSourceEntry(e) {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+// abortsRun reports whether err, from the entry run with adapter, would
+// fail every later entry too. A missing encoder always does. A 403 does
+// only on the source site, which the Cloudflare cookie is for; on any
+// other site it is that site's own refusal, which no cookie fixes, so
+// only that entry fails. A missing extra tool (pdfpages.ErrToolsMissing)
+// never stops the source entries, so it fails only its own entries.
+func abortsRun(adapter siteresolve.Adapter, err error) bool {
+	if errors.Is(err, pageformat.ErrEncoderMissing) {
+		return true
+	}
+	return errors.Is(err, fetcher.ErrCloudflareExpired) && siteresolve.IsSource(adapter.Kind)
+}
+
+// adapterFor gives the adapter an entry runs with: o.Resolve's, or by
+// default siteresolve's adapter for the entry's kind.
+func (o *UpdateAllOpts) adapterFor(e registry.Entry) (siteresolve.Adapter, error) {
+	if o.Resolve != nil {
+		return o.Resolve(e)
+	}
+	return siteresolve.For(siteresolve.Kind(e.Kind), o.Fetcher, o.Logger)
+}
+
+// isSourceEntry reports whether e is on the original source site.
+func isSourceEntry(e registry.Entry) bool {
+	return siteresolve.IsSource(siteresolve.Kind(e.Kind))
+}
+
+// preflight probes the source entry probe, separating a Cloudflare
+// expiry (fatal) from an unreachable host (ask for a new domain and
+// rewrite every source entry onto it).
+func (o *UpdateAllOpts) preflight(ctx context.Context, probe string, res *UpdateAllResult) error {
+	first, _ := o.Registry.Get(probe)
+	adapter, err := o.adapterFor(first)
+	if err != nil {
+		return fmt.Errorf("source site adapter: %w", err)
+	}
+	src := adapter.Site
+	if _, err := src.ListChapters(ctx, first.URL); err != nil {
+		switch fetcher.Classify(err) {
+		case fetcher.KindCloudflare:
+			return err
+		case fetcher.KindHostUnreachable:
+			oldHost := hostOf(first.URL)
+			o.logf("preflight: %s unreachable: %v", oldHost, err)
+			if o.AskDomain == nil {
+				return fmt.Errorf("%w: %v", ErrDomainMoved, err)
+			}
+			newHost := o.AskDomain(oldHost, err)
+			if newHost == "" {
+				return fmt.Errorf("%w: %v", ErrDomainMoved, err)
+			}
+			candidate, cerr := registry.SwapHost(first.URL, newHost)
+			if cerr != nil {
+				return fmt.Errorf("%w: %v", ErrDomainMoved, cerr)
+			}
+			if _, verr := src.ListChapters(ctx, candidate); verr != nil {
+				if fetcher.Classify(verr) == fetcher.KindCloudflare {
+					return verr
+				}
+				return fmt.Errorf("%w: new host %s also failed: %v", ErrDomainMoved, newHost, verr)
+			}
+			if _, rerr := o.Registry.RewriteHostWhere(newHost, isSourceEntry); rerr != nil {
+				return rerr
+			}
+			if serr := o.Registry.Save(); serr != nil {
+				return fmt.Errorf("save registry after host rewrite: %w", serr)
+			}
+			res.DomainMoved, res.NewHost = true, hostOf(candidate)
+			o.logf("registry rewritten to host %s", res.NewHost)
+		default:
+			// Deliberate deviation from spec §3 step 2: the spec's preflight
+			// retries up to 3 registry entries before giving up. We don't,
+			// because a non-transport, non-Cloudflare error can never trigger
+			// a domain prompt here (only KindHostUnreachable does), so there
+			// is nothing a retry loop would accomplish beyond what the
+			// per-manga loop in UpdateAll already does for every entry. Fall
+			// through and let it record this one.
+			o.logf("preflight: %s: %v", probe, err)
+		}
+	}
+	return nil
 }
 
 func hostOf(raw string) string {

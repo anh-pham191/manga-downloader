@@ -18,7 +18,6 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/layout"
 	"github.com/anhpham/downloader/internal/site"
-	sourcesite "github.com/anhpham/downloader/internal/site/source"
 )
 
 // MissingImage records one image that could not be fetched and was
@@ -29,8 +28,8 @@ type MissingImage struct {
 	Err   error
 }
 
-// FetchChapterImages downloads every image referenced by the chapter
-// page into destDir. Each image lands as a .part file and is
+// FetchChapterImages downloads every image s lists for the chapter
+// into destDir. Each image lands as a .part file and is
 // atomically renamed once its bytes are on disk.
 //
 // A single image that cannot be fetched (dead host, bad certificate,
@@ -40,11 +39,16 @@ type MissingImage struct {
 // will succeed, so the chapter must not be marked complete) and a
 // cancelled context. If every image fails, the chapter fails too —
 // that means the page itself is broken, not one link.
-func FetchChapterImages(ctx context.Context, chapter site.Chapter, destDir string, f fetcher.Fetcher) ([]MissingImage, error) {
-	s := &sourcesite.Site{Fetcher: f}
+//
+// A chapter published as Google Drive PDFs (site.KindPDF refs) has its
+// pages extracted from the PDFs instead; see fetchPDFs.
+func FetchChapterImages(ctx context.Context, s site.Site, chapter site.Chapter, destDir string, f fetcher.Fetcher) ([]MissingImage, error) {
 	refs, err := s.ChapterImages(ctx, chapter)
 	if err != nil {
 		return nil, fmt.Errorf("list images: %w", err)
+	}
+	if hasPDF(refs) {
+		return nil, fetchPDFs(ctx, refs, destDir, f)
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, err

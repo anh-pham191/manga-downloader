@@ -6,6 +6,7 @@ import (
 
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pageformat"
+	"github.com/anhpham/downloader/internal/pdfpages"
 	"github.com/anhpham/downloader/internal/pipeline"
 )
 
@@ -18,6 +19,7 @@ const (
 	CodeInternal       = "INTERNAL"
 	CodeDomainMoved    = "DOMAIN_MOVED"
 	CodeEncoderMissing = "ENCODER_MISSING"
+	CodeToolsMissing   = "TOOLS_MISSING"
 )
 
 // ToolError is a structured error returned from any tool handler.
@@ -73,6 +75,12 @@ func MapError(err error) *ToolError {
 		return &ToolError{
 			Code:    CodeEncoderMissing,
 			Message: "the AVIF encoder (avifenc) is not installed; ask the user to run `brew install libavif`, then retry",
+			Cause:   err,
+		}
+	case errors.Is(err, pdfpages.ErrToolsMissing):
+		return &ToolError{
+			Code:    CodeToolsMissing,
+			Message: "the PDF tools (poppler) are not installed; ask the user to run `brew install poppler`, then retry",
 			Cause:   err,
 		}
 	default:

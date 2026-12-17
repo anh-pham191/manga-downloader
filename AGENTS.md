@@ -18,6 +18,10 @@ Read the folder's instructions file before editing there.
 | Folder | Covers |
 |---|---|
 | [`internal/pageformat/`](./internal/pageformat/AGENTS.md) | Converting a chapter folder's pages to AVIF: format sniffing, encoder lookup and settings, notice fallback. |
+| [`internal/siteresolve/`](./internal/siteresolve/AGENTS.md) | Mapping a site kind to its adapter and capabilities (comments, extra tool checks); detecting the kind of a new URL. |
+| [`internal/site/madara/`](./internal/site/madara/AGENTS.md) | Adapter for WordPress "Madara" theme sites: AJAX chapter list, chapter numbers from slugs, image or Drive PDF chapter pages. |
+| [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
+| [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
 
 ## What's already settled (don't relitigate)
 
@@ -52,10 +56,16 @@ Read the folder's instructions file before editing there.
   staging so a chapter left by an older binary cannot slip through.
 - **403 = Cloudflare expiry.** The fetcher surfaces it as
   `fetcher.ErrCloudflareExpired`. Don't retry it; surface the
-  refresh instructions.
+  refresh instructions. The cookie is for the original source site
+  only: `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`,
+  and `UpdateAll` aborts on a 403 only for source entries
+  (`abortsRun`); on any other kind it fails that entry.
 - **Registry is the source of truth for manga URLs.** `<root>/.registry.json`
   (`internal/registry`). `update-all` never scans archives for URLs;
   an archive without an entry is invisible to it until `register`ed.
+  `Registry.Save` re-reads the file under its lock and replays only this
+  process's own changes, so a long `update-all` cannot drop an entry or
+  kind another process wrote meanwhile.
 - **Domain-moved vs token-expired is decided by `fetcher.Classify`.**
   403 → Cloudflare, always. DNS/connect/TLS → host unreachable. Only the
   latter may prompt for a new domain. Don't merge these paths.
@@ -74,12 +84,30 @@ Read the folder's instructions file before editing there.
   in `downloader_test.go`.
 - **`site.Site.Search`** — title search via `POST /frontend/search/search`
   (form `search`, `type=0`). Used only by `discover`.
+- **`siteresolve.For`** — the one place a site adapter is built. The
+  registry entry's optional `kind` picks it (empty = the original
+  source). `siteresolve.Resolve` is what the CLI and MCP sync paths
+  call: a registry entry with the same name and URL settles the kind,
+  otherwise one GET of the manga page and `Detect`. The resolved kind
+  is written back to the registry after the run.
+  `pipeline.Opts.NoComments` and `Opts.Preflight` carry the adapter's
+  capabilities; the pipeline never switches on the kind.
+- **`site.ImageRef.Kind`** — `KindImage` (zero value) or `KindPDF`.
+  `downloader.FetchChapterImages` hands a chapter of `KindPDF` refs to
+  `gdrive.Download` and `pdfpages.Extract` (the PDF goes to the system
+  temp dir, each part numbered on from the last); a refused or
+  unreadable PDF fails the chapter, never a single-page placeholder.
+  The pages then go through `pageformat.ConvertDir` like any other.
 - **`pipeline.UpdateAll`** — iterates the registry running `Resume`;
-  injectable `Runner`/`AskDomain` for tests.
+  injectable `Runner`/`AskDomain` for tests. `Resolve` gives every
+  entry its adapter (default: `siteresolve.For` with the run's fetcher
+  and logger). Only the first source entry is probed, and a domain move
+  rewrites the host of every source entry, never another kind's.
 
-If you're adding a new source site, your work is almost entirely
-inside `internal/site/<sitename>/`. Don't reach into `downloader`
-or `fetcher`.
+If you're adding a new kind of site, your work is almost entirely
+inside `internal/site/<platform>/`, plus its case in
+`siteresolve.For` and `Detect`. Don't reach into `downloader` or
+`fetcher`.
 
 ## Comments
 
@@ -119,8 +147,8 @@ names, because an archive restored from before AVIF still holds the PNG.
   that are *missing* comments. The flag is warned-and-ignored in
   `resume`/`sync-manga`, and is intentionally not exposed over MCP.
   New chapters pulled by `sync-manga`/`resume` already get 5 pages with
-  no flag, because `executeTask` calls `comments.Scrape` for every
-  task regardless of kind.
+  no flag, because `executeTask` scrapes comments for every task
+  regardless of task kind, unless the site has none (`Opts.NoComments`).
 - **Staging replaces, never duplicates.** Replacement is keyed by
   page stem (`chap-XXXX/<name-without-extension>`), so a new
   `zzz-comments.avif` replaces an old `zzz-comments.png`, and `001.avif`
@@ -206,8 +234,16 @@ every `<manga-root>/.chapters.json` to the new host.
 
 ## Known limitations
 
-- One source site (the one whose selectors live in
-  `internal/site/source/`).
+- Two kinds of site: the original source (`internal/site/source/`)
+  and Madara theme sites (`internal/site/madara/`). `discover` searches
+  only the original source. `register` detects the kind with one GET
+  of a new or changed URL (which needs the cookie file); `--kind` skips
+  the request.
+- The cookie file is required even when only Madara sites are
+  registered.
+- Drive PDFs are held in memory and share the fetcher's 90 s
+  per-attempt timeout; a very large volume on a slow link fails every
+  attempt (follow-up: stream to disk with a longer timeout).
 - Comments are capped at 5 top-level pages per chapter (replies to
   those comments are included; see [Comments](#comments)).
 - Cookie expires mid-run on very long mangas; the user has to

@@ -39,6 +39,33 @@ the only path that survived contact with Cloudflare in practice.
 
 ---
 
+## Supported sites
+
+Two kinds of site are supported. The kind is detected from the manga
+page the first time you sync a URL, and stored in the registry entry
+(`"kind"`), so later runs never fetch the page just to tell.
+
+- **The original source site**: page images, reader comments, and the
+  Cloudflare cookie described above.
+- **Sites on the WordPress "Madara" manga theme** (`"kind": "madara"`).
+  A chapter is either the theme's page images or a Google Drive PDF,
+  which is usually a whole volume. Volume N is stored as
+  `chap-000N`, the same layout as chapters, and its pages are taken
+  from the PDF (the original JPEGs where that is faithful, otherwise a
+  150 dpi render) and stored as AVIF like any other page. These sites
+  have no comments page this tool can read, so their chapters have no
+  `zzz-comments` page and `sync-comments` does nothing.
+
+A Drive file that Google refuses to serve (quota exceeded, permission,
+virus-scan page that leads nowhere) fails only that chapter, which is
+retried on the next run. It is never reported as a Cloudflare expiry.
+
+The cookie file is still required for every run, even when only
+Madara sites are registered; their requests simply carry no matching
+cookie.
+
+---
+
 ## Install
 
 Requirements:
@@ -47,6 +74,10 @@ Requirements:
 - `avifenc`, the AVIF encoder from libavif (`brew install libavif`).
   Every page is stored as AVIF, so a sync with work to do stops
   before downloading any pages if `avifenc` is missing.
+- poppler (`brew install poppler`), only for Madara sites that publish
+  PDFs: `pdfinfo`, `pdfimages`, `pdftoppm` and `pdftotext`. A sync of
+  such a site stops before downloading any pages if they are missing;
+  the original source site does not need them.
 - macOS, Linux, or Windows — only macOS is exercised; the code uses
   no platform-specific APIs.
 
@@ -154,18 +185,23 @@ The downloader remembers where each archive came from in
 
     downloader list                  # what is registered, and when it last synced
     downloader update-all            # resume every registered manga (new chapters only)
-    downloader register "Name" URL   # add or fix one entry by hand
+    downloader register "Name" URL   # add or fix one entry by hand (kind of site detected from the page)
+    downloader register --kind madara "Name" URL   # …or set the kind yourself, with no request
     downloader discover              # for archives with no entry: search the site and print candidate URLs
     downloader finish "Name"         # completed series: update-all skips it (no network request)
     downloader unfinish "Name"       # series resumed: poll it again
 
 If the source site changes domain, `update-all` detects that the old
 host is unreachable (DNS / connection / TLS failure, **not** a
-Cloudflare 403) and asks for the new host, then rewrites every stored
-URL. Non-interactive: `downloader update-all --domain newhost.com`.
+Cloudflare 403) and asks for the new host, then rewrites the host of
+every entry on the original source site (Madara entries are left alone). Non-interactive:
+`downloader update-all --domain newhost.com`. Only entries on the
+original source site are probed; Madara entries never trigger the
+prompt.
 
-A Cloudflare 403 is always reported as an expired `cf_clearance`
-token and never triggers the domain prompt.
+A Cloudflare 403 on the original source site is always reported as an
+expired `cf_clearance` token, stops `update-all`, and never triggers
+the domain prompt. A 403 from a Madara site fails only that entry.
 
 ## Missing images
 
@@ -210,7 +246,8 @@ also looks for `avifenc` in `/opt/homebrew/bin` and `/usr/local/bin`,
 so a Homebrew install works without extra config. If `avifenc` lives
 elsewhere, add an `"env"` key next to `"args"`, for example
 `"env": {"PATH": "/path/to/dir-with-avifenc:/usr/bin:/bin"}`. A missing
-encoder comes back as an `ENCODER_MISSING` error.
+encoder comes back as an `ENCODER_MISSING` error. The poppler tools
+are looked up the same way; missing ones come back as `TOOLS_MISSING`.
 
 Restart Claude Desktop. You can then ask things like:
 
@@ -338,16 +375,23 @@ downloader/
 ├── AGENTS.md                       # context for future agents
 └── internal/
     ├── fetcher/                    # cookies + retries + jitter
+    ├── siteresolve/                # site kind → adapter; detection
     ├── site/
     │   ├── site.go                 # Site interface
-    │   └── source/                 # selectors for the supported site
-    └── downloader/                 # orchestration: list → fetch → save
+    │   ├── source/                 # selectors for the original source site
+    │   └── madara/                 # Madara theme sites
+    ├── gdrive/                     # shared Google Drive file download
+    ├── pdfpages/                   # PDF → page images (poppler)
+    ├── pageformat/                 # pages → AVIF
+    ├── pipeline/                   # plan, fetch, convert, stage; update-all
+    └── downloader/                 # one chapter: images or PDFs → files
 ```
 
 The `Site` and `Fetcher` interfaces are deliberate seams: parsing is
 unit-tested with checked-in HTML fixtures, orchestration is
-unit-tested with a fake `Fetcher`. Adding a second site is a new
-package under `internal/site/`.
+unit-tested with a fake `Fetcher`. Adding another kind of site is a
+new package under `internal/site/` plus its kind in
+`internal/siteresolve/`.
 
 ## Tests
 
@@ -366,7 +410,11 @@ those tests fail red — update the selectors in
 
 ## Limitations / non-goals
 
-- **One source site.**
+- **Two kinds of site**: the original source and Madara theme sites.
+  `discover` (title search) works only on the original source.
+- **Drive downloads are held in memory** and share the fetcher's
+  90-second per-attempt timeout, so a very large volume on a slow
+  link can fail every attempt.
 - **No CBZ during download** — output is plain folders; use
   `package-cbz.sh` afterwards.
 - **No watch mode** — re-run when new chapters drop.

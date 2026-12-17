@@ -18,44 +18,70 @@ import (
 	"github.com/anhpham/downloader/internal/mcp"
 	"github.com/anhpham/downloader/internal/pipeline"
 	"github.com/anhpham/downloader/internal/registry"
-	sourcesite "github.com/anhpham/downloader/internal/site/source"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 // recordRun is called by the sync-manga / resume paths after a
-// successful pipeline run so the registry learns the URL.
-func recordRun(root, name, mangaURL string) {
+// successful pipeline run so the registry learns the URL and the kind
+// of site the run resolved.
+func recordRun(root, name, mangaURL string, kind siteresolve.Kind) {
 	reg, err := registry.Load(root)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "warning: registry unreadable, not recording:", err)
 		return
 	}
 	reg.Upsert(name, mangaURL)
+	reg.SetKind(name, siteresolve.Stored(kind))
 	reg.Touch(name, time.Now())
 	if err := reg.Save(); err != nil {
 		fmt.Fprintln(os.Stderr, "warning: could not save registry:", err)
 	}
 }
 
-// recordURL is called BEFORE a first-time sync-manga so a partial
-// download is still resumable via update-all.
-func recordURL(root, name, mangaURL string) {
+// recordURL is called BEFORE a sync-manga so a partial download is
+// still resumable via update-all. A new entry gets the URL and the kind
+// of site the run resolved. An existing entry keeps its URL, and gets
+// the resolved kind only when its URL is the one the kind came from: a
+// kind is never stored against a URL it was not detected from.
+func recordURL(root, name, mangaURL string, kind siteresolve.Kind) {
 	reg, err := registry.Load(root)
 	if err != nil {
 		return
 	}
-	if _, ok := reg.Get(name); ok {
+	e, ok := reg.Get(name)
+	stored := siteresolve.Stored(kind)
+	switch {
+	case !ok:
+		reg.Upsert(name, mangaURL)
+	case e.URL != mangaURL || e.Kind == stored:
 		return
 	}
-	reg.Upsert(name, mangaURL)
+	reg.SetKind(name, stored)
 	_ = reg.Save()
 }
 
+// openFetcher builds the fetcher a command reads the web through, from
+// the cookie file. Tests replace it so they stay offline.
+var openFetcher = func(cookiesPath string) (fetcher.Fetcher, error) {
+	cf, err := fetcher.LoadCookieFile(cookiesPath)
+	if err != nil {
+		return nil, err
+	}
+	return fetcher.New(cf, fetcher.Options{})
+}
+
+// runRegister adds or fixes a registry entry. The kind of site is the
+// one given with --kind; otherwise siteresolve.Resolve settles it: the
+// stored kind when the URL is unchanged, else one GET of the page. A
+// changed URL never keeps the old URL's kind.
 func runRegister(args []string) int {
 	fs := flag.NewFlagSet("register", flag.ExitOnError)
 	out := fs.String("out", defaultOutDir(), "root directory for .cbz archives")
+	cookiesPath := fs.String("cookies", defaultCookiesPath(), "path to cookie JSON (used to detect the kind of site)")
+	kindFlag := fs.String("kind", "", "kind of site (default: detected from the page)")
 	fs.Parse(args) //nolint:errcheck
 	if fs.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: downloader register [--out root] <name> <manga-url>")
+		fmt.Fprintln(os.Stderr, "usage: downloader register [--out root] [--cookies path] [--kind kind] <name> <manga-url>")
 		return 2
 	}
 	name, u := fs.Arg(0), fs.Arg(1)
@@ -63,12 +89,41 @@ func runRegister(args []string) int {
 		fmt.Fprintln(os.Stderr, "invalid url:", err)
 		return 2
 	}
+	kind := siteresolve.Kind(*kindFlag)
+	if kind != "" {
+		// For only checks the kind here; no request is made.
+		if _, err := siteresolve.For(kind, nil, nil); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
 	reg, err := registry.Load(*out)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if kind == "" {
+		f, err := openFetcher(*cookiesPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				printCookieInstructions(*cookiesPath)
+				return 2
+			}
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		adapter, err := siteresolve.Resolve(context.Background(), f, nil, reg, name, u)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			if errors.Is(err, fetcher.ErrCloudflareExpired) {
+				fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath, "or pass --kind")
+			}
+			return 1
+		}
+		kind = adapter.Kind
+	}
 	reg.Upsert(name, u)
+	reg.SetKind(name, siteresolve.Stored(kind))
 	if err := reg.Save(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -215,10 +270,11 @@ func runUpdateAll(args []string) int {
 		return 2
 	}
 	ctx := context.Background()
-	// Probe the User-Agent against the first *active* entry; an all-finished
-	// registry must make no network request at all.
-	if active := reg.ActiveNames(); len(active) > 0 {
-		first, _ := reg.Get(active[0])
+	// Probe the User-Agent against the first active entry on the source
+	// site (the one the cookie is for); a registry with none must make no
+	// network request here.
+	if probe, ok := pipeline.FirstSourceEntry(reg); ok {
+		first, _ := reg.Get(probe)
 		if healed, changed, herr := f.HealUserAgent(ctx, first.URL); herr != nil {
 			if errors.Is(herr, fetcher.ErrCloudflareExpired) {
 				fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath, "and re-run `update-all`")
@@ -246,10 +302,15 @@ func runUpdateAll(args []string) int {
 		ask = func(string, error) string { return d }
 	}
 
+	// Site adapters' notes (chapter links numbered by position or
+	// dropped) always reach stderr, with or without --verbose.
+	siteLog := log.New(os.Stderr, "", log.LstdFlags)
 	res, err := pipeline.UpdateAll(ctx, pipeline.UpdateAllOpts{
-		Root:        *out,
-		Registry:    reg,
-		Site:        &sourcesite.Site{Fetcher: f},
+		Root:     *out,
+		Registry: reg,
+		Resolve: func(e registry.Entry) (siteresolve.Adapter, error) {
+			return siteresolve.For(siteresolve.Kind(e.Kind), f, siteLog)
+		},
 		Fetcher:     f,
 		Concurrency: *concurrency,
 		Logger:      logger,
@@ -319,7 +380,13 @@ func runDiscover(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	s := &sourcesite.Site{Fetcher: f}
+	// Search exists only on the original source site.
+	source, err := siteresolve.For(siteresolve.KindSource, f, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	s := source.Site
 	ctx := context.Background()
 	var none []string
 	for _, name := range missing {

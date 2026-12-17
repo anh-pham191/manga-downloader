@@ -1,6 +1,9 @@
 package site
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // Chapter is one published chapter of a manga.
 type Chapter struct {
@@ -9,11 +12,36 @@ type Chapter struct {
 	URL    string
 }
 
+// ImageKind says what an ImageRef's URL holds.
+type ImageKind int
+
+const (
+	// KindImage is one page image. It is the zero value, so adapters
+	// that only serve images never set it.
+	KindImage ImageKind = iota
+	// KindPDF is a document holding many pages (a whole chapter or
+	// volume), which the downloader splits into page images.
+	KindPDF
+)
+
+// String names the kind for logs and test failures.
+func (k ImageKind) String() string {
+	switch k {
+	case KindImage:
+		return "image"
+	case KindPDF:
+		return "pdf"
+	default:
+		return fmt.Sprintf("ImageKind(%d)", int(k))
+	}
+}
+
 // ImageRef is one image to download, plus the referer the source
 // site requires for hot-link protection.
 type ImageRef struct {
 	URL     string
 	Referer string
+	Kind    ImageKind
 }
 
 // SearchHit is one result from the site's title search.

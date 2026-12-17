@@ -13,6 +13,7 @@ import (
 
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/site"
+	sourcesite "github.com/anhpham/downloader/internal/site/source"
 )
 
 // TestExtFromURL_StripsQueryAndFragment proves the source CDN's
@@ -75,7 +76,7 @@ func TestFetchChapterImages_OneMissingGetsPlaceholder(t *testing.T) {
 	f := &scriptedFetcher{chapterHTML: threeImageChapter, failURLs: map[string]error{
 		"https://cdn.example/a/2.jpg": &net.DNSError{Err: "no such host", Name: "cdn.example"},
 	}}
-	missing, err := FetchChapterImages(context.Background(), site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
+	missing, err := FetchChapterImages(context.Background(), &sourcesite.Site{Fetcher: f}, site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
 	if err != nil {
 		t.Fatalf("chapter must complete with one missing image, got %v", err)
 	}
@@ -106,7 +107,7 @@ func TestFetchChapterImages_AllMissingFails(t *testing.T) {
 	f := &scriptedFetcher{chapterHTML: threeImageChapter, failURLs: map[string]error{
 		"https://cdn.example/a/1.jpg": dns, "https://cdn.example/a/2.jpg": dns, "https://cdn.example/a/3.jpg": dns,
 	}}
-	_, err := FetchChapterImages(context.Background(), site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
+	_, err := FetchChapterImages(context.Background(), &sourcesite.Site{Fetcher: f}, site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
 	if err == nil {
 		t.Fatal("chapter with every image missing must fail")
 	}
@@ -117,7 +118,7 @@ func TestFetchChapterImages_CloudflareIsFatal(t *testing.T) {
 	f := &scriptedFetcher{chapterHTML: threeImageChapter, failURLs: map[string]error{
 		"https://cdn.example/a/2.jpg": fetcher.ErrCloudflareExpired,
 	}}
-	_, err := FetchChapterImages(context.Background(), site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
+	_, err := FetchChapterImages(context.Background(), &sourcesite.Site{Fetcher: f}, site.Chapter{Number: "1", URL: "https://x.example/c/1"}, dir, f)
 	if !errors.Is(err, fetcher.ErrCloudflareExpired) {
 		t.Fatalf("want ErrCloudflareExpired, got %v", err)
 	}
