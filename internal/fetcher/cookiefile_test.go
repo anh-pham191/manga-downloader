@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -110,6 +111,83 @@ func TestForbiddenOffHost(t *testing.T) {
 		_, err = f.Post(context.Background(), Request{URL: u}, nil)
 		if errors.Is(err, ErrSiteRefused) != refused {
 			t.Errorf("Post(%s) err = %v, want refused=%v", u, err, refused)
+		}
+	}
+}
+
+// A token stored on a subdomain other than www is the same site's: it
+// is replaced, not left beside the new one for the jar to send first.
+// Another domain's token, even one ending in the same letters, stays.
+func TestSetClearance_SubdomainReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cookies.json")
+	orig := `{"user_agent":"ua","cookies":[
+		{"name":"cf_clearance","value":"stale-sub","domain":"sample.example.com"},
+		{"name":"cf_clearance","value":"other","domain":".other.org"},
+		{"name":"cf_clearance","value":"stale-img","domain":".img.example.com"},
+		{"name":"cf_clearance","value":"lookalike","domain":".notexample.com"}]}`
+	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetClearance(path, "sample.example.com", "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := LoadCookieFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range cf.Cookies {
+		got[c.Name+"@"+c.Domain] = c.Value
+	}
+	want := map[string]string{
+		"cf_clearance@.example.com":    "fresh",
+		"cf_clearance@.other.org":      "other",
+		"cf_clearance@.notexample.com": "lookalike",
+	}
+	if len(got) != len(want) {
+		t.Errorf("cookies = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("cookie %s = %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	if cf.Cookies[0].Domain != ".example.com" {
+		t.Errorf("first cookie = %v, want the matched one updated in place", cf.Cookies[0])
+	}
+
+	jar, err := jarFromCookies(cf.Cookies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, value := range map[string]string{
+		"sample.example.com": "fresh",
+		"img.example.com":    "fresh",
+		"other.org":          "other",
+	} {
+		var sent []string
+		for _, c := range jar.Cookies(&url.URL{Scheme: "https", Host: host, Path: "/"}) {
+			if c.Name == "cf_clearance" {
+				sent = append(sent, c.Value)
+			}
+		}
+		if len(sent) != 1 || sent[0] != value {
+			t.Errorf("jar sends cf_clearance %v to %s, want only %q", sent, host, value)
+		}
+	}
+}
+
+func TestRegistrableDomain(t *testing.T) {
+	for in, want := range map[string]string{
+		"sample.example.com":     "example.com",
+		"example.com.":           "example.com",
+		"example.com:443":        "example.com",
+		"example.com.:443":       "example.com",
+		"Sample.Example.COM.:80": "example.com",
+		"[::1]:8080":             "::1",
+	} {
+		if got := RegistrableDomain(in); got != want {
+			t.Errorf("RegistrableDomain(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

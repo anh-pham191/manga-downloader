@@ -10,12 +10,13 @@ import (
 
 // RegistrableDomain is host's registrable domain (eTLD+1): what one
 // cf_clearance covers, and what decides whether a 403 came from a
-// site's own pages or from another host. A port is dropped. An IP,
+// site's own pages or from another host. A port and a trailing "." are
+// dropped, in either order. An IP,
 // localhost, or anything publicsuffix cannot split is returned whole.
 func RegistrableDomain(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+		host = strings.TrimSuffix(h, ".")
 	}
 	host = strings.Trim(host, "[]")
 	if net.ParseIP(host) != nil {

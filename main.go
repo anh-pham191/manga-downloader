@@ -218,14 +218,6 @@ func forbiddenHint(err error, host string) string {
 	}
 }
 
-// probesUserAgent reports whether a run for name at mangaURL should
-// probe the User-Agent: always, unless the registry already knows the
-// manga is on a kind that uses no cookie.
-func probesUserAgent(reg *registry.Registry, name, mangaURL string) bool {
-	kind, ok := siteresolve.Known(reg, name, mangaURL)
-	return !ok || usesCookie(kind)
-}
-
 // usesCookie reports whether kind's pages need a cf_clearance cookie,
 // and so a User-Agent that matches it: every kind whose 403 is not
 // always a refusal. An unknown kind is probed; its run fails later.

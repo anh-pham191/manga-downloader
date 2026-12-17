@@ -13,9 +13,11 @@ import (
 
 // SetClearance sets the cf_clearance cookie for host's registrable
 // domain to value, on "."+domain so every subdomain sends it. An
-// existing cf_clearance matches when its domain is the same once a
-// leading "." and "www." are ignored; it is updated in place, and any
-// further match (a stale copy) is dropped. Every other cookie, the
+// existing cf_clearance is the same site's when its domain, once a
+// leading "." and "www." are ignored, is the registrable domain or a
+// subdomain of it; the first is updated in place, and any further one
+// (a stale copy the jar would also send) is dropped. A cf_clearance on
+// any other domain is kept. Every other cookie, the
 // user_agent and any other field are kept. A missing file is an error:
 // a file without a User-Agent would only produce 403s.
 func SetClearance(path, host, value string) error {
@@ -38,7 +40,7 @@ func SetClearance(path, host, value string) error {
 			if err := json.Unmarshal(c, &rec); err != nil {
 				return fmt.Errorf("cookie: %w", err)
 			}
-			if rec.Name == "cf_clearance" && cookieDomainKey(rec.Domain) == cookieDomainKey(domain) {
+			if rec.Name == "cf_clearance" && sameSite(rec.Domain, domain) {
 				if set {
 					continue
 				}
@@ -66,11 +68,13 @@ func SetClearance(path, host, value string) error {
 	})
 }
 
-// cookieDomainKey is a cookie domain with a leading "." and "www."
-// removed, so ".example.com", "example.com" and "www.example.com" match.
-func cookieDomainKey(d string) string {
-	d = strings.ToLower(strings.TrimPrefix(d, "."))
-	return strings.TrimPrefix(d, "www.")
+// sameSite reports whether a cookie on cookieDomain belongs to the
+// registrable domain: ".example.com", "www.example.com" and
+// "sample.example.com" do for "example.com"; "notexample.com" does not.
+func sameSite(cookieDomain, domain string) bool {
+	key := strings.TrimPrefix(strings.ToLower(strings.TrimPrefix(cookieDomain, ".")), "www.")
+	domain = strings.ToLower(domain)
+	return key == domain || strings.HasSuffix(key, "."+domain)
 }
 
 // withFields returns the JSON object obj with each of set's fields
@@ -127,8 +131,8 @@ func updateCookieFile(path string, change func(raw map[string]json.RawMessage) e
 	return replaceFile(path, append(out, '\n'))
 }
 
-// replaceFile writes b to a new private file beside path and renames it
-// over path.
+// replaceFile writes b to a new private file beside path, flushes it to
+// disk, and renames it over path.
 func replaceFile(path string, b []byte) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
@@ -144,6 +148,10 @@ func replaceFile(path string, b []byte) (err error) {
 		return err
 	}
 	if err = tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}

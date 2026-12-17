@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -13,33 +14,44 @@ import (
 	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
-const setTokenUsage = "usage: downloader set-token [--out root] [--cookies path] (<host> | --kind kind) <value>"
+const setTokenUsage = "usage: downloader set-token [--out root] [--cookies path] (<host> | --kind kind) [--] <value>"
 
 // runSetToken stores a site's cf_clearance in the cookie file. The host
 // is given, or with --kind taken from the registry: the one host that
 // kind's entries (finished ones included) are on. The token value is
-// never printed.
+// never printed: a value starting with "-" that is read as an unknown
+// flag gives the usage line alone, since the flag package's own error
+// would echo it. "--" before the value stops flag parsing.
 func runSetToken(args []string) int {
-	fs := flag.NewFlagSet("set-token", flag.ExitOnError)
+	fs := flag.NewFlagSet("set-token", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	out := fs.String("out", defaultOutDir(), "root directory for .cbz archives (for --kind)")
 	cookiesPath := fs.String("cookies", defaultCookiesPath(), "path to cookie JSON")
 	kindFlag := fs.String("kind", "", "take the host from the registry entries of this kind (empty: the source)")
-	fs.Parse(args) //nolint:errcheck
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, setTokenUsage)
+		return 2
+	}
 	byKind := false
 	fs.Visit(func(f *flag.Flag) { byKind = byKind || f.Name == "kind" })
+	// Flag parsing stops at the host, so "--" after it is still here.
+	rest := fs.Args()
+	if n := len(rest); n >= 2 && rest[n-2] == "--" {
+		rest = append(rest[:n-2:n-2], rest[n-1])
+	}
 
 	var host, value string
 	switch {
-	case byKind && fs.NArg() == 1:
-		value = fs.Arg(0)
+	case byKind && len(rest) == 1:
+		value = rest[0]
 		h, err := kindHost(*out, siteresolve.Kind(*kindFlag))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
 		host = h
-	case !byKind && fs.NArg() == 2:
-		host, value = hostName(fs.Arg(0)), fs.Arg(1)
+	case !byKind && len(rest) == 2:
+		host, value = hostName(rest[0]), rest[1]
 	default:
 		fmt.Fprintln(os.Stderr, setTokenUsage)
 		return 2

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,7 +31,7 @@ func TestForbiddenHint_NamesHost(t *testing.T) {
 // The User-Agent probe is for kinds that read through a cf_clearance
 // cookie: a manga the registry knows to be on a kind whose 403 is a
 // refusal (Madara) is not probed.
-func TestProbesUserAgent(t *testing.T) {
+func TestResolveAdapter_ProbesUserAgent(t *testing.T) {
 	const u = "https://example.com/manga/sample-manga/"
 	reg, err := registry.Load(t.TempDir())
 	if err != nil {
@@ -52,8 +54,11 @@ func TestProbesUserAgent(t *testing.T) {
 		{reg, "new", u, true},
 		{nil, "m", u, true},
 	} {
-		if got := probesUserAgent(c.reg, c.name, c.url); got != c.probe {
-			t.Errorf("probesUserAgent(%q, %q) = %v, want %v", c.name, c.url, got, c.probe)
+		var calls int
+		var w bytes.Buffer
+		resolveAdapter(context.Background(), &w, &pageFetcher{}, healer(nil, &calls), "/tmp/cookies.json", c.reg, nil, c.name, c.url)
+		if got := calls == 1; got != c.probe {
+			t.Errorf("resolveAdapter(%q, %q) heal calls = %d, want probe %v", c.name, c.url, calls, c.probe)
 		}
 	}
 }

@@ -202,3 +202,42 @@ func TestSetToken_MissingFile(t *testing.T) {
 		t.Errorf("cookie file was created: %v", err)
 	}
 }
+
+// A cf_clearance value can start with "-". Whether or not it is taken
+// as a flag, no output may echo it; after "--" it is stored.
+func TestSetToken_DashValueNeverPrinted(t *testing.T) {
+	dir := t.TempDir()
+	reg, err := registry.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Upsert("src", "https://example.org/truyen-tranh/src")
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	const cookies = `{"user_agent":"ua","cookies":[{"name":"cf_clearance","value":"old","domain":".example.org"}]}`
+	for _, value := range []string{"-SECRETtok", "--SECRETtok"} {
+		for _, target := range [][]string{{"--kind", ""}, {"sample.example.org"}} {
+			for _, dashes := range []bool{false, true} {
+				path := writeCookies(t, cookies)
+				args := append([]string{"--out", dir, "--cookies", path}, target...)
+				if dashes {
+					args = append(args, "--")
+				}
+				args = append(args, value)
+				code, out := setToken(t, args...)
+				if strings.Contains(out, "SECRETtok") {
+					t.Errorf("%q: output echoes the token: %q", args, out)
+				}
+				_, got := rawCookies(t, path)
+				stored := code == 0 && len(got) == 1 && got[0]["value"] == value
+				if dashes && !stored {
+					t.Errorf("%q: exit %d, cookies %v; want the value stored", args, code, got)
+				}
+				if !stored && code != 2 {
+					t.Errorf("%q: exit %d, want 2 when the value is not stored", args, code)
+				}
+			}
+		}
+	}
+}
