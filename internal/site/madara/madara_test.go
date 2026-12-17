@@ -391,7 +391,7 @@ func TestChapterImagesPageBoxLayout(t *testing.T) {
 }
 
 func TestChapterImagesRejectsUnusablePages(t *testing.T) {
-	for _, fixture := range []string{"chapter-mixed.html", "chapter-no-reading-content.html"} {
+	for _, fixture := range []string{"chapter-mixed.html", "chapter-no-reading-content.html", "chapter-empty.html", "chapter-unread-lazy.html"} {
 		t.Run(fixture, func(t *testing.T) {
 			s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
 			ch := site.Chapter{Number: "3", URL: "https://example.com/manga/sample-manga/tap-3/"}
@@ -409,11 +409,11 @@ func TestChapterImagesRejectsUnusablePages(t *testing.T) {
 	}
 }
 
-// A chapter page whose reading content holds neither a Drive file nor
-// page images (only a line of text, or a non-Drive embed) is published
-// but empty: ErrEmptyChapter, so the run skips it instead of failing.
+// A chapter page whose reading content holds no <img> and no <iframe>
+// at all (only a line of text) is published but empty: ErrEmptyChapter,
+// so the run skips it instead of failing.
 func TestChapterImagesEmptyChapter(t *testing.T) {
-	for _, fixture := range []string{"chapter-text-only.html", "chapter-empty.html"} {
+	for _, fixture := range []string{"chapter-text-only.html"} {
 		t.Run(fixture, func(t *testing.T) {
 			s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
 			ch := site.Chapter{Number: "5.1", URL: "https://example.com/manga/sample-manga/tap-5_1/"}
@@ -455,5 +455,109 @@ func TestImageKindZeroValueIsImage(t *testing.T) {
 	}
 	if site.KindPDF == site.KindImage {
 		t.Fatal("KindPDF must differ from KindImage")
+	}
+}
+
+// Image or iframe tags that give no usable page URL mean the selectors
+// missed something, not that the chapter is empty: the error says so.
+func TestChapterImagesUnreadTagsSaySelectors(t *testing.T) {
+	for _, fixture := range []string{"chapter-empty.html", "chapter-unread-lazy.html"} {
+		t.Run(fixture, func(t *testing.T) {
+			s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
+			ch := site.Chapter{Number: "6", URL: "https://example.com/manga/sample-manga/tap-6/"}
+			_, err := s.ChapterImages(context.Background(), ch)
+			if err == nil || !strings.Contains(err.Error(), "selectors may need updating") {
+				t.Fatalf("err = %v, want a selectors error", err)
+			}
+		})
+	}
+}
+
+func TestChapterImagesDriveOnDocsHost(t *testing.T) {
+	refs := chapterRefs(t, "chapter-drive-docs.html")
+	want := site.ImageRef{URL: "https://docs.google.com/file/d/DocId_9-z/preview", Referer: testChapterURL, Kind: site.KindPDF}
+	if len(refs) != 1 || refs[0] != want {
+		t.Fatalf("refs = %#v, want %#v", refs, want)
+	}
+}
+
+// Lazy-loaded Drive iframes carry the file in data-lazy-src or data-src
+// behind an about:blank (or missing) src.
+func TestChapterImagesLazyDriveIframes(t *testing.T) {
+	refs := chapterRefs(t, "chapter-drive-lazy.html")
+	want := []string{
+		"https://drive.google.com/file/d/LazyOne/preview",
+		"https://drive.google.com/file/d/LazyTwo/preview",
+	}
+	if len(refs) != len(want) {
+		t.Fatalf("refs = %#v, want %d Drive refs", refs, len(want))
+	}
+	for i, w := range want {
+		if refs[i].URL != w || refs[i].Kind != site.KindPDF {
+			t.Errorf("refs[%d] = %#v, want PDF ref %s", i, refs[i], w)
+		}
+	}
+}
+
+// Images lazy-loaded through data-original, data-srcset or srcset give
+// their page URL (the first candidate of a srcset).
+func TestChapterImagesLazyImageAttrs(t *testing.T) {
+	refs := chapterRefs(t, "chapter-lazy-attrs.html")
+	want := []string{
+		"https://cdn.example.com/sample-manga/4/01.jpg",
+		"https://cdn.example.com/sample-manga/4/02.jpg",
+		"https://cdn.example.com/sample-manga/4/03.jpg",
+	}
+	if len(refs) != len(want) {
+		t.Fatalf("refs = %#v, want %d", refs, len(want))
+	}
+	for i, w := range want {
+		if refs[i].URL != w || refs[i].Kind != site.KindImage {
+			t.Errorf("refs[%d] = %#v, want image %s", i, refs[i], w)
+		}
+	}
+}
+
+const testChapterURL = "https://example.com/manga/sample-manga/tap-1/"
+
+func chapterRefs(t *testing.T, fixture string) []site.ImageRef {
+	t.Helper()
+	s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
+	refs, err := s.ChapterImages(context.Background(), site.Chapter{Number: "1", URL: testChapterURL})
+	if err != nil {
+		t.Fatalf("ChapterImages(%s): %v", fixture, err)
+	}
+	return refs
+}
+
+// A position number never takes a number a slug already has: here
+// tap-0-1 is chapter 0.1, so the oldest numberless chapter is 0.2.
+func TestListChaptersPositionSkipsSlugNumbers(t *testing.T) {
+	chapters, _, logs := listFolders(t, "chapters-position-clash.html")
+	want := []struct{ number, url string }{
+		{"0.1", "https://example.com/manga/sample-manga/tap-0-1/"},
+		{"0.2", "https://example.com/manga/sample-manga/side-story/"},
+		{"0.3", "https://example.com/manga/sample-manga/bonus-art/"},
+		{"1", "https://example.com/manga/sample-manga/tap-1/"},
+	}
+	if len(chapters) != len(want) {
+		t.Fatalf("got %d chapters, want %d: %#v\n%s", len(chapters), len(want), chapters, logs)
+	}
+	for i, w := range want {
+		if chapters[i].Number != w.number || chapters[i].URL != w.url {
+			t.Errorf("chapter %d = %s %s, want %s %s", i, chapters[i].Number, chapters[i].URL, w.number, w.url)
+		}
+	}
+	if strings.Contains(logs, "already taken") {
+		t.Errorf("no chapter may be dropped:\n%s", logs)
+	}
+}
+
+// A non-Drive URL in one lazy attribute must not hide a Drive file in
+// another: every attribute is checked for a Drive host.
+func TestChapterImagesDriveInAnyIframeAttr(t *testing.T) {
+	refs := chapterRefs(t, "chapter-drive-mixed-attrs.html")
+	if len(refs) != 1 || refs[0].URL != "https://drive.google.com/file/d/RealFile/preview" || refs[0].Kind != site.KindPDF {
+		t.Fatalf("refs = %#v, want the Drive file from src", refs)
 	}
 }

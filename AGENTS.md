@@ -42,7 +42,9 @@ Read the folder's instructions file before editing there.
   writes a placeholder PNG (`comments.RenderNotice`) in the slot of any
   image whose fetch fails for a non-Cloudflare reason, reports it in the
   returned `[]MissingImage`, and the chapter still gets its `.ok`. Only a
-  Cloudflare 403, a cancelled context, or *every* image failing is fatal.
+  source-site 403 (Cloudflare expiry), a cancelled context, or *every*
+  image failing is fatal; a 403 on any other kind of site is an ordinary
+  miss (see "403 = Cloudflare expiry").
   Missing images are not retried on later runs — the chapter is complete.
   A page whose bytes are not a readable image is handled the same way
   (`pageformat.ConvertDir` returns it as a `SkippedPage` and writes a
@@ -59,13 +61,24 @@ Read the folder's instructions file before editing there.
   chapter, gives up its fetch slot, then runs `pageformat.ConvertDir`
   before writing `.ok`. `RunResult` checks for `avifenc` once before downloading
   any pages, and converts every other `.ok` scratch chapter before
-  staging so a chapter left by an older binary cannot slip through.
-- **403 = Cloudflare expiry.** The fetcher surfaces it as
-  `fetcher.ErrCloudflareExpired`. Don't retry it; surface the
-  refresh instructions. The cookie is for the original source site
-  only: `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`,
-  and `UpdateAll` aborts on a 403 only for source entries
-  (`abortsRun`); on any other kind it fails that entry.
+  staging so a chapter left by an older binary cannot slip through. A
+  leftover is converted before any download; one whose pages clash
+  (`pageformat.ErrStemClash`) is logged and its scratch folder removed,
+  so it is downloaded again (this run, if planned) and never blocks
+  staging. Any other conversion error fails the run and deletes nothing.
+- **403 = Cloudflare expiry, on the source site only.** The fetcher
+  surfaces every 403 as `fetcher.ErrCloudflareExpired`. Don't retry it.
+  The cookie is for the original source site only, so an adapter with
+  `siteresolve.Adapter.ForbiddenIsRefusal` (carried in
+  `pipeline.Opts`) makes `RunResult` read the site and the fetcher
+  through `fetcher.ForbiddenAsRefusal` / `fetcher.AsRefusal`: there a
+  403 is `fetcher.ErrSiteRefused`, which never wraps the Cloudflare
+  error. A refused image is a placeholder; the CLI prints "site
+  refused" and MCP returns `SITE_REFUSED`, never a cookie refresh.
+  `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
+  `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
+  A 403 before the kind is known (`siteresolve.Resolve` detecting a
+  new URL) is read as the source's, like any unrecognised page.
 - **Registry is the source of truth for manga URLs.** `<root>/.registry.json`
   (`internal/registry`). `update-all` never scans archives for URLs;
   an archive without an entry is invisible to it until `register`ed.

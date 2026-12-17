@@ -98,27 +98,6 @@ func main() {
 		os.Exit(2)
 	}
 
-	// Preflight the User-Agent before doing any real work. cf_clearance
-	// is bound to the UA of the browser that solved the challenge, and
-	// that browser drifts ahead of whatever was last pasted into
-	// cookies.json every time Chrome updates. Probing repairs the drift
-	// silently instead of failing the whole run with a 403.
-	if healed, changed, herr := f.HealUserAgent(context.Background(), mangaURL); herr != nil {
-		if errors.Is(herr, fetcher.ErrCloudflareExpired) {
-			fmt.Fprintln(os.Stderr,
-				"→ refresh cf_clearance in", *cookiesPath,
-				"and re-run with `resume` or `sync-manga`")
-			os.Exit(1)
-		}
-		fmt.Fprintln(os.Stderr, herr)
-		os.Exit(1)
-	} else if changed {
-		fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", healed)
-		if serr := fetcher.SaveUserAgent(*cookiesPath, healed); serr != nil {
-			fmt.Fprintln(os.Stderr, "warning: could not persist healed user-agent:", serr)
-		}
-	}
-
 	// The registry settles the kind of site when it holds this name with
 	// this URL; otherwise the page is fetched once to detect it.
 	reg, rerr := registry.Load(*out)
@@ -126,14 +105,35 @@ func main() {
 		fmt.Fprintln(os.Stderr, "warning: registry unreadable, detecting the kind of site from the page:", rerr)
 		reg = nil
 	}
+
+	// Preflight the User-Agent before doing any real work. cf_clearance
+	// is bound to the UA of the browser that solved the challenge, and
+	// that browser drifts ahead of whatever was last pasted into
+	// cookies.json every time Chrome updates. Probing repairs the drift
+	// silently instead of failing the whole run with a 403. The cookie
+	// is for the source site only, so a manga the registry knows to be
+	// another kind is not probed.
+	if probesUserAgent(reg, slug, mangaURL) {
+		if healed, changed, herr := f.HealUserAgent(context.Background(), mangaURL); herr != nil {
+			fmt.Fprintln(os.Stderr, herr)
+			if h := forbiddenHint(herr, *cookiesPath); h != "" {
+				fmt.Fprintln(os.Stderr, h)
+			}
+			os.Exit(1)
+		} else if changed {
+			fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", healed)
+			if serr := fetcher.SaveUserAgent(*cookiesPath, healed); serr != nil {
+				fmt.Fprintln(os.Stderr, "warning: could not persist healed user-agent:", serr)
+			}
+		}
+	}
+
 	logger := log.New(os.Stderr, "", 0)
 	adapter, err := siteresolve.Resolve(context.Background(), f, logger, reg, slug, mangaURL)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		if errors.Is(err, fetcher.ErrCloudflareExpired) {
-			fmt.Fprintln(os.Stderr,
-				"→ refresh cf_clearance in", *cookiesPath,
-				"and re-run with `resume` or `sync-manga`")
+		if h := forbiddenHint(err, *cookiesPath); h != "" {
+			fmt.Fprintln(os.Stderr, h)
 		}
 		os.Exit(1)
 	}
@@ -143,20 +143,21 @@ func main() {
 	}
 
 	err = pipeline.Run(context.Background(), pipeline.Opts{
-		Mode:            mode,
-		MangaURL:        mangaURL,
-		Root:            *out,
-		Name:            slug,
-		From:            *from,
-		To:              *to,
-		Concurrency:     *concurrency,
-		Site:            adapter.Site,
-		Fetcher:         f,
-		Verbose:         *verbose,
-		RefreshComments: *refreshComments,
-		Logger:          logger,
-		NoComments:      adapter.NoComments,
-		Preflight:       adapter.Preflight,
+		Mode:               mode,
+		MangaURL:           mangaURL,
+		Root:               *out,
+		Name:               slug,
+		From:               *from,
+		To:                 *to,
+		Concurrency:        *concurrency,
+		Site:               adapter.Site,
+		Fetcher:            f,
+		Verbose:            *verbose,
+		RefreshComments:    *refreshComments,
+		Logger:             logger,
+		NoComments:         adapter.NoComments,
+		Preflight:          adapter.Preflight,
+		ForbiddenIsRefusal: adapter.ForbiddenIsRefusal,
 	})
 	switch {
 	case err == nil:
@@ -172,15 +173,37 @@ func main() {
 			"no archive at", *out+"/"+slug+".cbz",
 			"— run `downloader sync-manga` first")
 		os.Exit(0)
-	case errors.Is(err, fetcher.ErrCloudflareExpired):
-		fmt.Fprintln(os.Stderr,
-			"→ refresh cf_clearance in", *cookiesPath,
-			"and re-run with `resume` or `sync-manga`")
+	case forbiddenHint(err, *cookiesPath) != "":
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, forbiddenHint(err, *cookiesPath))
 		os.Exit(1)
 	default:
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// forbiddenHint tells the user what to do about a 403, or returns ""
+// for any other error. Only the source site's 403 is cookie expiry; a
+// run on another kind of site reports fetcher.ErrSiteRefused instead,
+// which no cookie fixes.
+func forbiddenHint(err error, cookiesPath string) string {
+	switch {
+	case errors.Is(err, fetcher.ErrCloudflareExpired):
+		return "→ refresh cf_clearance in " + cookiesPath + " and re-run with `resume` or `sync-manga`"
+	case errors.Is(err, fetcher.ErrSiteRefused):
+		return "→ the site refused the request (HTTP 403); a new cf_clearance will not help. Check the URL in a browser, or try again later."
+	default:
+		return ""
+	}
+}
+
+// probesUserAgent reports whether a run for name at mangaURL should
+// probe the User-Agent: always, unless the registry already knows the
+// manga is on a site other than the source.
+func probesUserAgent(reg *registry.Registry, name, mangaURL string) bool {
+	kind, ok := siteresolve.Known(reg, name, mangaURL)
+	return !ok || siteresolve.IsSource(kind)
 }
 
 func parseMode(s string) (pipeline.Mode, bool) {

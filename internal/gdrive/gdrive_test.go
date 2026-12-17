@@ -246,3 +246,35 @@ func TestDownload_EmptyIDIsAnError(t *testing.T) {
 		t.Fatalf("GETs = %v, want none", f.got)
 	}
 }
+
+// On a site whose 403 is a refusal the run's fetcher already reports
+// fetcher.ErrSiteRefused; Drive still calls it ErrDriveRefused.
+func TestDownload_SiteRefusedIsDriveRefused(t *testing.T) {
+	f := fetcher.ForbiddenAsRefusal(&fakeFetcher{replies: []reply{{err: fetcher.ErrCloudflareExpired}}})
+	_, err := Download(context.Background(), f, File{ID: "abc"})
+	if !errors.Is(err, ErrDriveRefused) {
+		t.Fatalf("err = %v, want ErrDriveRefused", err)
+	}
+}
+
+func TestIsHost(t *testing.T) {
+	for host, want := range map[string]bool{
+		"drive.google.com":             true,
+		"DRIVE.google.com":             true,
+		"drive.usercontent.google.com": true,
+		"docs.google.com":              true,
+		"google.com":                   false,
+		"example.com":                  false,
+	} {
+		if got := IsHost(host); got != want {
+			t.Errorf("IsHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestFileID_DocsHostPreview(t *testing.T) {
+	got, ok := FileID("https://docs.google.com/file/d/AbC_12-x/preview")
+	if !ok || got != (File{ID: "AbC_12-x"}) {
+		t.Fatalf("FileID = %+v, %v; want AbC_12-x", got, ok)
+	}
+}

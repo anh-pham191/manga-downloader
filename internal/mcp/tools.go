@@ -100,7 +100,7 @@ func (s *Server) registerMangaTools() {
 // --- sync_manga / resume / sync_comments / cancel_run ----------------------
 
 func (s *Server) registerSyncTools() {
-	descSuffix := " If this tool returns CF_TOKEN_EXPIRED, ask the user for a fresh cf_clearance value and call update_cookie before retrying."
+	descSuffix := " If this tool returns CF_TOKEN_EXPIRED, ask the user for a fresh cf_clearance value and call update_cookie before retrying. SITE_REFUSED means a site other than the source refused the request; a new cookie will not help, so do not ask for one."
 
 	sdk.AddTool(s.sdk,
 		&sdk.Tool{

@@ -201,7 +201,11 @@ prompt.
 
 A Cloudflare 403 on the original source site is always reported as an
 expired `cf_clearance` token, stops `update-all`, and never triggers
-the domain prompt. A 403 from a Madara site fails only that entry.
+the domain prompt. The cookie is only for the source site, so a 403
+from a Madara site is that site refusing, never token expiry: a
+refused image becomes a placeholder page, a refused chapter page fails
+that chapter, a refused chapter list fails only that entry, and the
+message says the site refused rather than asking for a new cookie.
 
 ## Missing images
 
@@ -212,9 +216,12 @@ that slot and archives the chapter as complete. The run log and the
 `update-all` summary report how many placeholders were written.
 
 A chapter the site lists but has not filled in yet (its page holds no
-images or PDF) is skipped with a warning, not failed: nothing is
-archived for it, the run still exits `0`, and the next run tries it
-again. The `update-all` summary counts these as empty chapters.
+image and no embedded frame at all) is skipped with a warning, not
+failed: nothing is archived for it, the run still exits `0`, and the
+next run tries it again. The `update-all` summary counts these as empty chapters. A
+Madara chapter whose page has image or frame tags the downloader cannot
+read a page from fails instead, with an error naming the chapter URL
+("selectors may need updating"), so it is never silently skipped.
 
 Exit codes:
 
@@ -263,7 +270,9 @@ Restart Claude Desktop. You can then ask things like:
 When Cloudflare rotates the token, the sync tool returns a
 `CF_TOKEN_EXPIRED` error and Claude will ask you for a fresh value.
 Paste the `cf_clearance` you copied from DevTools and Claude calls
-`update_cookie` for you, then retries the sync.
+`update_cookie` for you, then retries the sync. A 403 from a Madara
+site comes back as `SITE_REFUSED` instead: the site refused, and a new
+cookie will not help.
 
 ### Tools
 
@@ -297,8 +306,9 @@ Expect a single JSON line on stdout naming the server
 - **`.done` sentinel**: only written after every image in a chapter
   is on disk. `--resume` looks for this file, not for image counts.
 - **Retries**: each request retries 3× with exponential backoff on
-  429, 5xx, and dial errors. 403 is treated as Cloudflare expiry and
-  surfaced immediately.
+  429, 5xx, and dial errors. 403 is not retried: on the source site it
+  is Cloudflare expiry, surfaced immediately; on a Madara site it is
+  that site's refusal.
 - **Politeness**: 200–500 ms jitter between successful requests.
 - **AVIF pages**: every page is converted to AVIF (`avifenc -q 50
   -s 6`) before the chapter is staged, whatever format the source

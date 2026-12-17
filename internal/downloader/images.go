@@ -38,7 +38,9 @@ type MissingImage struct {
 // slice. Two cases remain fatal: a Cloudflare expiry (retrying later
 // will succeed, so the chapter must not be marked complete) and a
 // cancelled context. If every image fails, the chapter fails too —
-// that means the page itself is broken, not one link.
+// that means the page itself is broken, not one link. On a site the
+// cookie is not for, the pipeline hands in a fetcher.ForbiddenAsRefusal
+// fetcher, so a 403 arrives as fetcher.ErrSiteRefused: an ordinary miss.
 //
 // A chapter published as Google Drive PDFs (site.KindPDF refs) has its
 // pages extracted from the PDFs instead; see fetchPDFs.

@@ -20,6 +20,10 @@ const (
 	CodeDomainMoved    = "DOMAIN_MOVED"
 	CodeEncoderMissing = "ENCODER_MISSING"
 	CodeToolsMissing   = "TOOLS_MISSING"
+	// CodeSiteRefused is a 403 from a site the cf_clearance cookie is
+	// not for (fetcher.ErrSiteRefused). Asking for a new cookie cannot
+	// fix it, so it is never CF_TOKEN_EXPIRED.
+	CodeSiteRefused = "SITE_REFUSED"
 )
 
 // ToolError is a structured error returned from any tool handler.
@@ -51,6 +55,12 @@ func MapError(err error) *ToolError {
 		return &ToolError{
 			Code:    CodeCFTokenExpired,
 			Message: "cf_clearance is invalid or expired. Ask the user for a fresh value (DevTools → Application → Cookies → cf_clearance), then call update_cookie before retrying this tool.",
+			Cause:   err,
+		}
+	case errors.Is(err, fetcher.ErrSiteRefused):
+		return &ToolError{
+			Code:    CodeSiteRefused,
+			Message: "the site refused the request (HTTP 403). This is not the source site's cookie, so update_cookie will not help; tell the user the site is blocking the download and to check the URL in a browser or retry later.",
 			Cause:   err,
 		}
 	case errors.Is(err, pipeline.ErrAnotherInstance):

@@ -11,18 +11,13 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/anhpham/downloader/internal/gdrive"
 	"github.com/anhpham/downloader/internal/site"
 )
 
 // slugNumberRE takes the number at the end of a chapter slug:
 // `tap-12`, `tap-12-5`, `tap-12_5` and `tap-12.5`.
 var slugNumberRE = regexp.MustCompile(`(?:^|[^0-9])([0-9]+)(?:[._-]([0-9]+))?$`)
-
-// driveHosts are the Google Drive hosts whose iframe holds a chapter PDF.
-var driveHosts = map[string]bool{
-	"drive.google.com":             true,
-	"drive.usercontent.google.com": true,
-}
 
 // listedChapter is one chapter link as the list gives it.
 type listedChapter struct {
@@ -103,22 +98,32 @@ func ParseChapters(html []byte, mangaURL string) ([]site.Chapter, []string, erro
 // numberByPosition gives every numberless chapter in listed (newest
 // first) its position number, counted from the oldest, and returns a
 // note for each: "K" when no chapter has a slug number, "0.K" when
-// some do.
+// some do. A "0.K" a slug already holds (chapter 0.5, say) is passed
+// over, so the two never clash and neither chapter is dropped.
 func numberByPosition(listed []listedChapter) []string {
-	anyNumbered := false
+	taken := map[string]bool{}
 	for _, c := range listed {
-		anyNumbered = anyNumbered || c.hasNumber
+		if c.hasNumber {
+			taken[c.number] = true
+		}
 	}
+	anyNumbered := len(taken) > 0
 	var notes []string
 	k := 0
 	for i := len(listed) - 1; i >= 0; i-- {
 		if listed[i].hasNumber {
 			continue
 		}
-		k++
-		number := strconv.Itoa(k)
-		if anyNumbered {
-			number = "0." + number
+		var number string
+		for {
+			k++
+			number = strconv.Itoa(k)
+			if anyNumbered {
+				number = "0." + number
+			}
+			if !taken[number] {
+				break
+			}
 		}
 		listed[i].number = number
 		notes = append(notes, fmt.Sprintf("numbered by position: %s -> %s", listed[i].url, number))
@@ -134,8 +139,10 @@ func numberByPosition(listed []listedChapter) []string {
 // Drive iframes alongside theme page images, or a page with no
 // `div.reading-content` at all, are an error rather than a guess
 // (PLAN.md hazard H8: never succeed with zero images). Reading content
-// with neither a Drive file nor images is a chapter the site has not
-// filled in yet: site.ErrEmptyChapter.
+// with no `<img>` and no `<iframe>` at all is a chapter the site has not
+// filled in yet: site.ErrEmptyChapter. Tags that give no usable page
+// (an unread lazy-load attribute, a non-Drive embed) are an error, so
+// a chapter the selectors miss is never skipped as empty.
 func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(html)))
 	if err != nil {
@@ -150,23 +157,18 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 		return nil, fmt.Errorf("no reading content found at %s — selectors may need updating", chapterURL)
 	}
 
+	iframes := content.Find("iframe")
 	var pdfs []site.ImageRef
-	content.Find("iframe[src]").Each(func(_ int, s *goquery.Selection) {
-		src, _ := s.Attr("src")
-		abs, err := absURL(base, src)
-		if err != nil {
-			return
+	iframes.Each(func(_ int, s *goquery.Selection) {
+		if abs := driveURL(s, base); abs != "" {
+			pdfs = append(pdfs, site.ImageRef{URL: abs, Referer: chapterURL, Kind: site.KindPDF})
 		}
-		u, err := url.Parse(abs)
-		if err != nil || !driveHosts[strings.ToLower(u.Hostname())] {
-			return
-		}
-		pdfs = append(pdfs, site.ImageRef{URL: abs, Referer: chapterURL, Kind: site.KindPDF})
 	})
 
+	imgs := content.Find("img")
 	images := pageImages(content.Find("img.wp-manga-chapter-img"), base, chapterURL)
 	if len(pdfs) == 0 && len(images) == 0 {
-		images = pageImages(content.Find("img"), base, chapterURL)
+		images = pageImages(imgs, base, chapterURL)
 	}
 
 	switch {
@@ -176,8 +178,10 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 		return pdfs, nil
 	case len(images) > 0:
 		return images, nil
-	default:
+	case imgs.Length() == 0 && iframes.Length() == 0:
 		return nil, fmt.Errorf("no Drive file or page images at %s: %w", chapterURL, site.ErrEmptyChapter)
+	default:
+		return nil, fmt.Errorf("chapter %s has %d image and %d iframe tags but no Drive file or page image URL — selectors may need updating", chapterURL, imgs.Length(), iframes.Length())
 	}
 }
 
@@ -227,17 +231,56 @@ func numberFromURL(raw string) (string, bool) {
 	return number, true
 }
 
-// imageURL prefers the lazy-load attribute: `src` often holds a
-// placeholder until the page's script swaps it.
+// imageURL prefers the lazy-load attributes: `src` often holds a
+// placeholder until the page's script swaps it. A srcset gives its first
+// candidate.
 func imageURL(s *goquery.Selection) string {
-	for _, attr := range []string{"data-src", "data-lazy-src", "src"} {
+	return lazyURL(s, "data-src", "data-lazy-src", "data-original", "data-srcset", "src", "srcset")
+}
+
+// driveURL returns the absolute URL of the first of an iframe's
+// data-lazy-src, data-src and src that is on a Drive host, or "". Each
+// is checked, so a non-Drive URL in one (a player, an ad) never hides a
+// Drive file in another.
+func driveURL(s *goquery.Selection, base *url.URL) string {
+	for _, attr := range []string{"data-lazy-src", "data-src", "src"} {
+		raw := lazyURL(s, attr)
+		if raw == "" {
+			continue
+		}
+		abs, err := absURL(base, raw)
+		if err != nil {
+			continue
+		}
+		if u, err := url.Parse(abs); err == nil && gdrive.IsHost(u.Hostname()) {
+			return abs
+		}
+	}
+	return ""
+}
+
+// lazyURL returns the first usable URL among attrs, in order: trimmed,
+// not a `data:` URI and not `about:blank`. A srcset attribute gives the
+// URL of its first candidate.
+func lazyURL(s *goquery.Selection, attrs ...string) string {
+	for _, attr := range attrs {
 		v, ok := s.Attr(attr)
 		if !ok {
 			continue
 		}
-		if v = strings.TrimSpace(v); v != "" && !strings.HasPrefix(v, "data:") {
-			return v
+		v = strings.TrimSpace(v)
+		if strings.HasSuffix(attr, "srcset") {
+			first, _, _ := strings.Cut(v, ",")
+			if f := strings.Fields(first); len(f) > 0 {
+				v = f[0]
+			} else {
+				v = ""
+			}
 		}
+		if v == "" || strings.HasPrefix(v, "data:") || strings.EqualFold(v, "about:blank") {
+			continue
+		}
+		return v
 	}
 	return ""
 }

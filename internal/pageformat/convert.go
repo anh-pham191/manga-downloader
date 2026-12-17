@@ -47,6 +47,11 @@ type encodeRejected struct{ err error }
 func (e encodeRejected) Error() string { return e.err.Error() }
 func (e encodeRejected) Unwrap() error { return e.err }
 
+// ErrStemClash means two pages in a folder share a stem and would both
+// become <stem>.avif. It is a fault in the folder's contents, not the
+// filesystem, so a caller may discard the folder and fetch it again.
+var ErrStemClash = errors.New("pages share a stem")
+
 // ConvertDir replaces every page in dir with <stem>.avif.
 //
 // Every regular file is a page except .ok, .done, *.part and dotfiles;
@@ -138,8 +143,8 @@ func pageNames(entries []os.DirEntry) ([]string, error) {
 		if len(group) > 1 {
 			sort.Strings(group)
 			stem := strings.TrimSuffix(group[0], filepath.Ext(group[0]))
-			return nil, fmt.Errorf("pages %s share the stem %q and would both become %s.avif",
-				strings.Join(group, ", "), stem, stem)
+			return nil, fmt.Errorf("%w: %s share the stem %q and would both become %s.avif",
+				ErrStemClash, strings.Join(group, ", "), stem, stem)
 		}
 	}
 	return names, nil

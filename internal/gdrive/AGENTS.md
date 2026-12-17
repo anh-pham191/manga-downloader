@@ -5,9 +5,12 @@ Owns downloading one publicly shared Google Drive file (`FileID`,
 know about chapters, PDFs' contents or where the bytes are written.
 
 ## Invariants
+- `driveHosts` is the one list of Drive hosts. Site adapters call
+  `IsHost` rather than keeping their own copy.
 - A Drive 403 is not Cloudflare. The fetcher reports every 403 as
-  `fetcher.ErrCloudflareExpired`; `Download` **replaces** that error
-  with `ErrDriveRefused` and never wraps it, so
+  `fetcher.ErrCloudflareExpired` (or `fetcher.ErrSiteRefused` when the
+  run reads through `fetcher.ForbiddenAsRefusal`); `Download`
+  **replaces** either with `ErrDriveRefused` and never wraps it, so
   `errors.Is(err, fetcher.ErrCloudflareExpired)` is false. Otherwise
   `FetchChapterImages`, `UpdateAll` and the MCP error mapping would
   abort the run as token expiry.

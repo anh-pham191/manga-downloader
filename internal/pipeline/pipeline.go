@@ -41,6 +41,12 @@ type Opts struct {
 	// Preflight checks for any tools the site needs beyond the AVIF
 	// encoder. It runs once, only when there is work. nil means none.
 	Preflight func() error
+	// ForbiddenIsRefusal is set for a site the cf_clearance cookie is
+	// not for. The run then reads every 403, from the site adapter and
+	// from Fetcher, as fetcher.ErrSiteRefused: one refused image becomes
+	// a placeholder like any other miss, and nothing reports cookie
+	// expiry. The zero value keeps a 403 as fetcher.ErrCloudflareExpired.
+	ForbiddenIsRefusal bool
 }
 
 var (
@@ -65,6 +71,10 @@ func Run(ctx context.Context, opts Opts) error {
 // RunResult is Run plus a count of what changed.
 func RunResult(ctx context.Context, opts Opts) (Result, error) {
 	var res Result
+	if opts.ForbiddenIsRefusal {
+		opts.Site = refusalSite{opts.Site}
+		opts.Fetcher = fetcher.ForbiddenAsRefusal(opts.Fetcher)
+	}
 	if opts.Mode == SyncComments && opts.NoComments {
 		if opts.Logger != nil {
 			opts.Logger.Println("this site has no comments; nothing to do")
@@ -157,19 +167,19 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 		return res, err
 	}
 
-	ran := runTasks(ctx, tasks, scratchRoot, opts)
-	failed := ran.failures
-	res.MissingImages = ran.missing
-	res.Empty = len(ran.empty)
 	// StageAndRename takes every .ok chapter in scratch, including any an
-	// older binary finished but never staged, so convert those here too.
-	// Chapters runTasks has just converted are skipped: converting them
-	// again would retry, and log twice, any page the encoder rejected.
-	leftover, err := convertMarked(ctx, scratchRoot, ran.converted, opts)
+	// older binary finished but never staged, so those are converted
+	// first. One that cannot be converted loses its .ok here, so
+	// runTasks downloads it again if this run plans it.
+	leftover, err := convertMarked(ctx, scratchRoot, opts)
 	if err != nil {
 		return Result{}, fmt.Errorf("convert: %w", err)
 	}
-	res.MissingImages += leftover
+
+	ran := runTasks(ctx, tasks, scratchRoot, opts)
+	failed := ran.failures
+	res.MissingImages = ran.missing + leftover
+	res.Empty = len(ran.empty)
 	if len(failed) > 0 && opts.Logger != nil {
 		opts.Logger.Printf("warning: %d chapter task(s) failed; staging the remainder", len(failed))
 		for _, f := range failed {
@@ -222,8 +232,6 @@ type taskReport struct {
 	// yet. They are skipped, not failed: no .ok, nothing staged.
 	empty   []string
 	missing int
-	// converted holds the folders that finished, and were converted, here.
-	converted map[string]bool
 }
 
 // runTasks dispatches every task to a bounded worker pool and reports
@@ -244,7 +252,7 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	rep := taskReport{converted: map[string]bool{}}
+	var rep taskReport
 
 	for _, t := range tasks {
 		t := t
@@ -270,8 +278,6 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 				}
 			case err != nil:
 				rep.failures = append(rep.failures, TaskFailure{Folder: t.Folder, Err: err})
-			default:
-				rep.converted[t.Folder] = true
 			}
 		}()
 	}
@@ -419,16 +425,19 @@ func convertChapter(ctx context.Context, folder, chDir string, opts Opts) ([]str
 }
 
 // convertMarked runs convertChapter over every .ok-marked chapter in
-// scratchRoot except those in skip, and returns how many pages became
-// notices.
-func convertMarked(ctx context.Context, scratchRoot string, skip map[string]bool, opts Opts) (int, error) {
+// scratchRoot and returns how many pages became notices. A chapter whose
+// contents cannot be converted (pageformat.ErrStemClash) is logged and
+// its scratch folder removed, so it is downloaded again rather than
+// keeping other chapters from being staged. Any other error, such as a
+// filesystem failure, is returned and nothing is removed.
+func convertMarked(ctx context.Context, scratchRoot string, opts Opts) (int, error) {
 	entries, err := os.ReadDir(scratchRoot)
 	if err != nil {
 		return 0, err
 	}
 	total := 0
 	for _, e := range entries {
-		if !e.IsDir() || skip[e.Name()] {
+		if !e.IsDir() {
 			continue
 		}
 		chDir := filepath.Join(scratchRoot, e.Name())
@@ -437,11 +446,34 @@ func convertMarked(ctx context.Context, scratchRoot string, skip map[string]bool
 		}
 		notices, err := convertChapter(ctx, e.Name(), chDir, opts)
 		if err != nil {
-			return 0, err
+			if !errors.Is(err, pageformat.ErrStemClash) {
+				return 0, err
+			}
+			if opts.Logger != nil {
+				opts.Logger.Printf("warning: leftover chapter %s could not be converted; removed so it is downloaded again: %v", e.Name(), err)
+			}
+			if rerr := os.RemoveAll(chDir); rerr != nil {
+				return 0, fmt.Errorf("remove unconvertible chapter %s: %w", e.Name(), rerr)
+			}
+			continue
 		}
 		total += len(notices)
 	}
 	return total, nil
+}
+
+// refusalSite reads a 403 from the site adapter as the site refusing,
+// for a run with Opts.ForbiddenIsRefusal.
+type refusalSite struct{ site.Site }
+
+func (r refusalSite) ListChapters(ctx context.Context, mangaURL string) ([]site.Chapter, error) {
+	chs, err := r.Site.ListChapters(ctx, mangaURL)
+	return chs, fetcher.AsRefusal(err, mangaURL)
+}
+
+func (r refusalSite) ChapterImages(ctx context.Context, c site.Chapter) ([]site.ImageRef, error) {
+	refs, err := r.Site.ChapterImages(ctx, c)
+	return refs, fetcher.AsRefusal(err, c.URL)
 }
 
 func filterRange(in []site.Chapter, from, to int) []site.Chapter {
