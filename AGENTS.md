@@ -20,6 +20,7 @@ Read the folder's instructions file before editing there.
 | [`internal/pageformat/`](./internal/pageformat/AGENTS.md) | Converting a chapter folder's pages to AVIF: format sniffing, encoder lookup and settings, notice fallback. |
 | [`internal/siteresolve/`](./internal/siteresolve/AGENTS.md) | Mapping a site kind to its adapter and capabilities (comments, extra tool checks); detecting the kind of a new URL. |
 | [`internal/site/madara/`](./internal/site/madara/AGENTS.md) | Adapter for WordPress "Madara" theme sites: AJAX chapter list, chapter numbers from slugs, image or Drive PDF chapter pages. |
+| [`internal/site/comicservice/`](./internal/site/comicservice/AGENTS.md) | Adapter for "ComicService.asmx" platform sites: JSON chapter list, chapter numbers from `chapter_num`, page images and their CDN Referer. |
 | [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
 | [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
 
