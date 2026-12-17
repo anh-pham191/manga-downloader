@@ -312,6 +312,12 @@ func TestChapterImages_NoReadingDetailIsSelectorError(t *testing.T) {
 		"challenge page": loadFixture(t, "challenge.html"),
 		"page images with no usable URL": []byte(`<div class="reading-detail">
 <img alt="Sample Manga ảnh số 1" data-src="data:image/gif;base64,R0lGOD"><img alt="Sample Manga ảnh số 2"></div>`),
+		// The site rewords its alt text: page images (they carry the CDN
+		// mirrors in data-sv1) must not read as an empty chapter.
+		"page images with reworded alt": []byte(`<div class="reading-detail">
+<div class="page-chapter"><img alt="Banner" data-src="https://example.com/banner.webp"></div>
+<img alt="Sample Manga chapter 5 page 1" data-src="https://img.example.net/5/0.jpg" data-sv1="https://img.example.net/5/0.jpg">
+<img alt="Sample Manga chapter 5 page 2" data-src="https://img.example.net/5/1.jpg" data-sv1="https://img.example.net/5/1.jpg"></div>`),
 	}
 	for name, html := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -364,6 +370,33 @@ func TestChapterImages_CountMismatchLogged(t *testing.T) {
 	}
 	if _, err := quiet.ChapterImages(context.Background(), site.Chapter{URL: chap99URL}); err != nil {
 		t.Fatalf("ChapterImages with nil Logger: %v", err)
+	}
+}
+
+// A chapter the list says has images but whose page shows none is a
+// selector problem, not an empty chapter, so a run never succeeds by
+// skipping every chapter.
+func TestChapterImages_EmptyButListedIsSelectorError(t *testing.T) {
+	empty := []byte(`<div class="reading-detail"><p>Nothing here.</p></div>`)
+	s := &Site{Fetcher: &fakeFetcher{bodies: map[string][]byte{
+		listURL:  loadFixture(t, "chapters.json"),
+		chap5URL: empty,
+	}}}
+	if _, err := s.ListChapters(context.Background(), mangaURL); err != nil {
+		t.Fatalf("ListChapters: %v", err)
+	}
+	_, err := s.ChapterImages(context.Background(), site.Chapter{URL: chap5URL})
+	if err == nil || errors.Is(err, site.ErrEmptyChapter) {
+		t.Fatalf("err = %v, want a selector error, not ErrEmptyChapter", err)
+	}
+	if !strings.Contains(err.Error(), chap5URL) || !strings.Contains(err.Error(), "selectors may need updating") {
+		t.Errorf("error %q must name the chapter and say selectors may need updating", err)
+	}
+
+	// Without a listed count the same page is an empty chapter.
+	unlisted := &Site{Fetcher: &fakeFetcher{bodies: map[string][]byte{chap5URL: empty}}}
+	if _, err := unlisted.ChapterImages(context.Background(), site.Chapter{URL: chap5URL}); !errors.Is(err, site.ErrEmptyChapter) {
+		t.Errorf("unlisted chapter: err = %v, want ErrEmptyChapter", err)
 	}
 }
 

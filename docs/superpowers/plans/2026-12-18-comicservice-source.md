@@ -236,5 +236,6 @@ Modify `internal/fetcher` only if B1 found that a header must differ from the fe
 - [ ] **Step 3:** Run a live check on a throwaway root with a fresh token: `sync-manga --to 2` on one comicservice title.
   - Expect 2 chapters, every page AVIF, no comments page, and the kind stored as comicservice.
   - Then run `update-all --kind comicservice` on that root: 0 new chapters, status ok.
+  - Also fetch one decimal chapter (a `.1` extra) on a title that has one, with `--from`/`--to` around it, to prove a decimal chapter URL resolves. `chapters-decimal.json` was re-serialised, so it does not show how the site writes decimals.
 - [ ] **Step 4:** In the real registry, register the owner's already downloaded comicservice title with `register --kind comicservice "<title>" <url>`, then `finish "<title>"`. Check it with `downloader list`.
 - [ ] **Step 5:** Delete the throwaway root and the capture files. Push PR B and open it, without merging.

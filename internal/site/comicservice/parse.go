@@ -165,9 +165,11 @@ func imageCount(v json.RawMessage) (int, bool) {
 // Referer, because the image CDN refuses requests without it.
 //
 // A reading area with no page images is a chapter the site has not
-// filled in yet: site.ErrEmptyChapter. A page with no reading area, or
-// page images with no usable URL, is an error naming the chapter (PLAN.md
-// hazard H8: never succeed with zero images).
+// filled in yet: site.ErrEmptyChapter. A page with no reading area, page
+// images with no usable URL, or images carrying the CDN mirror attributes
+// (`data-sv1`/`data-sv2`) without the page alt text is an error naming
+// the chapter, so a change to the site's markup never reads as empty
+// chapters (PLAN.md hazard H8: never succeed with zero images).
 func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(html))
 	if err != nil {
@@ -185,13 +187,19 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 	}
 
 	var (
-		refs  []site.ImageRef
-		seen  = map[string]bool{}
-		pages int
+		refs     []site.ImageRef
+		seen     = map[string]bool{}
+		pages    int
+		unmarked int
 	)
 	content.Find("img").Each(func(_ int, s *goquery.Selection) {
 		alt, _ := s.Attr("alt")
 		if !strings.Contains(norm.NFC.String(alt), pageAltMarker) {
+			if _, sv1 := s.Attr("data-sv1"); sv1 {
+				unmarked++
+			} else if _, sv2 := s.Attr("data-sv2"); sv2 {
+				unmarked++
+			}
 			return
 		}
 		pages++
@@ -214,6 +222,8 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 	switch {
 	case len(refs) > 0:
 		return refs, nil
+	case pages == 0 && unmarked > 0:
+		return nil, fmt.Errorf("chapter %s has %d page images without the page alt text — selectors may need updating", chapterURL, unmarked)
 	case pages == 0:
 		return nil, fmt.Errorf("no page images at %s: %w", chapterURL, site.ErrEmptyChapter)
 	default:

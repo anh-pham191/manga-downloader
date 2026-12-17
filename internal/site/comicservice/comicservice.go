@@ -39,7 +39,7 @@ func (s *Site) ListChapters(ctx context.Context, mangaURL string) ([]site.Chapte
 	}
 	resp, err := s.Fetcher.Get(ctx, fetcher.Request{URL: endpoint, Referer: mangaURL})
 	if err != nil {
-		return nil, fmt.Errorf("fetch chapter list: %w", err)
+		return nil, fmt.Errorf("fetch chapter list %s: %w", endpoint, err)
 	}
 	chapters, pages, err := ParseChapterList(resp.Body, mangaURL, s.Logger)
 	if err != nil {
@@ -58,19 +58,24 @@ func (s *Site) ListChapters(ctx context.Context, mangaURL string) ([]site.Chapte
 
 // ChapterImages reads a chapter page. When ListChapters gave a page
 // count for the chapter and the page holds a different number of
-// images, it logs a warning and still returns what the page holds.
+// images, it logs a warning and still returns what the page holds. A
+// page with no images for a chapter the list says has some is a
+// selector error, never an empty chapter.
 func (s *Site) ChapterImages(ctx context.Context, c site.Chapter) ([]site.ImageRef, error) {
 	resp, err := s.Fetcher.Get(ctx, fetcher.Request{URL: c.URL, Referer: c.URL})
 	if err != nil {
-		return nil, fmt.Errorf("fetch chapter page: %w", err)
-	}
-	refs, err := ParseChapterImages(resp.Body, c.URL)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetch chapter page %s: %w", c.URL, err)
 	}
 	s.mu.Lock()
 	listed, ok := s.pages[c.URL]
 	s.mu.Unlock()
+	refs, err := ParseChapterImages(resp.Body, c.URL)
+	if errors.Is(err, site.ErrEmptyChapter) && listed > 0 {
+		return nil, fmt.Errorf("chapter %s shows no page images but the chapter list says %d — selectors may need updating", c.URL, listed)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if ok && listed != len(refs) && s.Logger != nil {
 		s.Logger.Printf("warning: %s: page has %d images, chapter list says %d", c.URL, len(refs), listed)
 	}
