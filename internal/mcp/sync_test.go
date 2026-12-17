@@ -8,6 +8,7 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pipeline"
 	"github.com/anhpham/downloader/internal/registry"
+	sourcesite "github.com/anhpham/downloader/internal/site/source"
 )
 
 func TestRunSync_MapsCFExpired(t *testing.T) {
@@ -138,5 +139,46 @@ func seedCookieFile(t *testing.T, path string) {
 	t.Helper()
 	if err := UpdateClearance(path, "DUMMY", "", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunSync_UnknownKindIsBadInput(t *testing.T) {
+	root := t.TempDir()
+	reg, _ := registry.Load(root)
+	reg.Upsert("Sample", "https://example.com/manga/sample")
+	reg.SetKind("Sample", "no-such-kind")
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	exec := &SyncExecutor{
+		Root: root, CookiesPath: t.TempDir() + "/cookies.json", RunState: &RunState{},
+		runFn: func(context.Context, pipeline.Opts) error {
+			t.Fatal("the pipeline must not run for an unknown kind")
+			return nil
+		},
+	}
+	seedCookieFile(t, exec.CookiesPath)
+	_, err := exec.Run(context.Background(), pipeline.Resume, SyncInput{URL: "https://example.com/manga/sample", Name: "Sample"})
+	var te *ToolError
+	if !errors.As(err, &te) || te.Code != CodeBadInput {
+		t.Fatalf("err = %v, want BAD_INPUT", err)
+	}
+}
+
+func TestRunSync_UsesSourceAdapterAndKeepsComments(t *testing.T) {
+	var got pipeline.Opts
+	exec := &SyncExecutor{
+		Root: t.TempDir(), CookiesPath: t.TempDir() + "/cookies.json", RunState: &RunState{},
+		runFn: func(_ context.Context, o pipeline.Opts) error { got = o; return nil },
+	}
+	seedCookieFile(t, exec.CookiesPath)
+	if _, err := exec.Run(context.Background(), pipeline.SyncManga, SyncInput{URL: "https://example.com/manga/sample"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Site.(*sourcesite.Site); !ok {
+		t.Fatalf("Site = %T, want the source adapter", got.Site)
+	}
+	if got.NoComments || got.Preflight != nil {
+		t.Fatalf("source run must keep comments and need no extra preflight: %+v", got)
 	}
 }

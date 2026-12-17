@@ -16,7 +16,8 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/mcp"
 	"github.com/anhpham/downloader/internal/pipeline"
-	sourcesite "github.com/anhpham/downloader/internal/site/source"
+	"github.com/anhpham/downloader/internal/registry"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 func main() {
@@ -118,10 +119,27 @@ func main() {
 		}
 	}
 
-	site := &sourcesite.Site{Fetcher: f}
+	// The registry settles the kind of site when it holds this name with
+	// this URL; otherwise the page is fetched once to detect it.
+	reg, rerr := registry.Load(*out)
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, "warning: registry unreadable, detecting the kind of site from the page:", rerr)
+		reg = nil
+	}
+	logger := log.New(os.Stderr, "", 0)
+	adapter, err := siteresolve.Resolve(context.Background(), f, logger, reg, slug, mangaURL)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, fetcher.ErrCloudflareExpired) {
+			fmt.Fprintln(os.Stderr,
+				"→ refresh cf_clearance in", *cookiesPath,
+				"and re-run with `resume` or `sync-manga`")
+		}
+		os.Exit(1)
+	}
 
 	if mode == pipeline.SyncManga {
-		recordURL(*out, slug, mangaURL)
+		recordURL(*out, slug, mangaURL, adapter.Kind)
 	}
 
 	err = pipeline.Run(context.Background(), pipeline.Opts{
@@ -132,16 +150,18 @@ func main() {
 		From:            *from,
 		To:              *to,
 		Concurrency:     *concurrency,
-		Site:            site,
+		Site:            adapter.Site,
 		Fetcher:         f,
 		Verbose:         *verbose,
 		RefreshComments: *refreshComments,
-		Logger:          log.New(os.Stderr, "", 0),
+		Logger:          logger,
+		NoComments:      adapter.NoComments,
+		Preflight:       adapter.Preflight,
 	})
 	switch {
 	case err == nil:
 		if mode == pipeline.SyncManga || mode == pipeline.Resume {
-			recordRun(*out, slug, mangaURL)
+			recordRun(*out, slug, mangaURL, adapter.Kind)
 		}
 		return
 	case errors.Is(err, pipeline.ErrAnotherInstance):
@@ -183,7 +203,7 @@ func usage() {
   downloader mcp           [flags]               run local MCP server over stdio for Claude Desktop
   downloader update-all    [flags]               pull new chapters for every registered manga (uses resume)
   downloader discover      [flags]               propose source URLs for archives missing from the registry
-  downloader register      <name> <manga-url>    add/fix a registry entry
+  downloader register      [--kind kind] <name> <manga-url>   add/fix a registry entry (kind: detected from the page unless given)
   downloader list                                show registered manga
   downloader finish        <name>                mark a series finished (update-all skips it)
   downloader unfinish      <name>                clear the finished mark

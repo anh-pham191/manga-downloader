@@ -67,7 +67,7 @@ func TestUpdateAll_HappyPath(t *testing.T) {
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:     reg.Root(),
 		Registry: reg,
-		Site:     &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}},
+		Resolve:  sourceOnly(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}),
 		Fetcher:  nopFetcher{},
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			ran = append(ran, o.Name)
@@ -102,7 +102,7 @@ func TestUpdateAll_CloudflareStopsImmediately(t *testing.T) {
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:      reg.Root(),
 		Registry:  reg,
-		Site:      &scriptedSite{errByHost: map[string]error{"old.example": fetcher.ErrCloudflareExpired}},
+		Resolve:   sourceOnly(&scriptedSite{errByHost: map[string]error{"old.example": fetcher.ErrCloudflareExpired}}),
 		Fetcher:   nopFetcher{},
 		AskDomain: func(string, error) string { asked = true; return "new.example" },
 		Runner:    func(context.Context, Opts) (Result, error) { t.Fatal("runner must not run"); return Result{}, nil },
@@ -129,7 +129,7 @@ func TestUpdateAll_DomainMovedRewritesAndContinues(t *testing.T) {
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:      reg.Root(),
 		Registry:  reg,
-		Site:      s,
+		Resolve:   sourceOnly(s),
 		Fetcher:   nopFetcher{},
 		AskDomain: func(oldHost string, _ error) string { gotOld = oldHost; return "new.example" },
 		Runner: func(_ context.Context, o Opts) (Result, error) {
@@ -184,7 +184,7 @@ func TestUpdateAll_DomainMovedAbortWhenNoAnswer(t *testing.T) {
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:      reg.Root(),
 		Registry:  reg,
-		Site:      &scriptedSite{errByHost: map[string]error{"old.example": &net.DNSError{Err: "no such host"}}},
+		Resolve:   sourceOnly(&scriptedSite{errByHost: map[string]error{"old.example": &net.DNSError{Err: "no such host"}}}),
 		Fetcher:   nopFetcher{},
 		AskDomain: func(string, error) string { return "" },
 	})
@@ -200,7 +200,7 @@ func TestUpdateAll_NewHostAlsoFailsIsError(t *testing.T) {
 		"new.example": &net.DNSError{Err: "no such host"},
 	}}
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
-		Root: reg.Root(), Registry: reg, Site: s, Fetcher: nopFetcher{},
+		Root: reg.Root(), Registry: reg, Resolve: sourceOnly(s), Fetcher: nopFetcher{},
 		AskDomain: func(string, error) string { return "new.example" },
 	})
 	if !errors.Is(err, ErrDomainMoved) {
@@ -218,7 +218,7 @@ func TestUpdateAll_PerMangaFailuresContinue(t *testing.T) {
 	})
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg,
-		Site:    &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}},
+		Resolve: sourceOnly(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}),
 		Fetcher: nopFetcher{},
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			switch o.Name {
@@ -246,7 +246,7 @@ func TestUpdateAll_CloudflareMidLoopStops(t *testing.T) {
 	var ran []string
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg,
-		Site:    &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}},
+		Resolve: sourceOnly(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}),
 		Fetcher: nopFetcher{},
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			ran = append(ran, o.Name)
@@ -269,7 +269,7 @@ func TestUpdateAll_MissingEncoderStops(t *testing.T) {
 	var ran []string
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg,
-		Site:    &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}},
+		Resolve: sourceOnly(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}),
 		Fetcher: nopFetcher{},
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			ran = append(ran, o.Name)
@@ -286,7 +286,7 @@ func TestUpdateAll_MissingEncoderStops(t *testing.T) {
 
 func TestUpdateAll_EmptyRegistry(t *testing.T) {
 	reg := newReg(t, nil)
-	res, err := UpdateAll(context.Background(), UpdateAllOpts{Root: reg.Root(), Registry: reg, Site: &scriptedSite{}, Fetcher: nopFetcher{}})
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{Root: reg.Root(), Registry: reg, Resolve: sourceOnly(&scriptedSite{}), Fetcher: nopFetcher{}})
 	if err != nil || len(res.Outcomes) != 0 {
 		t.Fatalf("empty registry should be a no-op, got %+v %v", res, err)
 	}
@@ -301,7 +301,7 @@ func TestUpdateAll_SkipsFinished(t *testing.T) {
 	s := &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}
 	var ran []string
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
-		Root: reg.Root(), Registry: reg, Site: s, Fetcher: nopFetcher{},
+		Root: reg.Root(), Registry: reg, Resolve: sourceOnly(s), Fetcher: nopFetcher{},
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			ran = append(ran, o.Name)
 			return Result{NewChapters: 1}, nil
@@ -337,7 +337,7 @@ func TestUpdateAll_AllFinishedIsNoop(t *testing.T) {
 	reg.SetFinished("A", true)
 	s := &scriptedSite{}
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
-		Root: reg.Root(), Registry: reg, Site: s, Fetcher: nopFetcher{},
+		Root: reg.Root(), Registry: reg, Resolve: sourceOnly(s), Fetcher: nopFetcher{},
 		Runner: func(context.Context, Opts) (Result, error) { t.Fatal("runner must not run"); return Result{}, nil },
 	})
 	if err != nil || len(s.calls) != 0 || len(res.Outcomes) != 1 || res.Outcomes[0].Status != "finished" {

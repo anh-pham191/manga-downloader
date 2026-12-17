@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"path"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pipeline"
 	"github.com/anhpham/downloader/internal/registry"
-	sourcesite "github.com/anhpham/downloader/internal/site/source"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 // SyncInput is the shared input shape for sync_manga / resume /
@@ -36,6 +37,12 @@ type SyncOutput struct {
 // real pipeline. Production uses pipeline.Run directly.
 type pipelineRunner func(ctx context.Context, opts pipeline.Opts) error
 
+// newSyncFetcher builds the fetcher a sync tool reads through. Tests
+// replace it so that site-kind detection never reaches the network.
+var newSyncFetcher = func(cf *fetcher.CookieFile) (fetcher.Fetcher, error) {
+	return fetcher.New(cf, fetcher.Options{})
+}
+
 // SyncExecutor wires one sync tool to the pipeline. It also owns
 // the cookie load + fetcher build because that is the same dance
 // every sync tool performs.
@@ -46,7 +53,10 @@ type SyncExecutor struct {
 	Root        string
 	CookiesPath string
 	RunState    *RunState
-	runFn       pipelineRunner // nil → pipeline.Run
+	// Logger receives the site adapter's notes (chapter links numbered
+	// by position or dropped). nil discards them.
+	Logger *log.Logger
+	runFn  pipelineRunner // nil → pipeline.Run
 }
 
 func (e *SyncExecutor) Run(ctx context.Context, mode pipeline.Mode, in SyncInput) (SyncOutput, error) {
@@ -69,9 +79,22 @@ func (e *SyncExecutor) Run(ctx context.Context, mode pipeline.Mode, in SyncInput
 	if err != nil {
 		return SyncOutput{}, &ToolError{Code: CodeBadInput, Message: "cookie file unreadable; call update_cookie first", Cause: err}
 	}
-	f, err := fetcher.New(cf, fetcher.Options{})
+	f, err := newSyncFetcher(cf)
 	if err != nil {
 		return SyncOutput{}, MapError(err)
+	}
+
+	// The registry settles the kind when it holds this name with this
+	// URL; otherwise the page is fetched once to detect it. An unreadable
+	// registry is treated as empty.
+	reg, _ := registry.Load(e.Root)
+	adapter, err := siteresolve.Resolve(runCtx, f, e.Logger, reg, name, in.URL)
+	if err != nil {
+		var te *ToolError
+		if te = MapError(err); te.Code == CodeInternal {
+			te = &ToolError{Code: CodeBadInput, Message: "could not tell which kind of site this is", Cause: err}
+		}
+		return SyncOutput{}, te
 	}
 
 	opts := pipeline.Opts{
@@ -80,8 +103,10 @@ func (e *SyncExecutor) Run(ctx context.Context, mode pipeline.Mode, in SyncInput
 		Root:        e.Root,
 		Name:        name,
 		Concurrency: defaultConcurrency(in.Concurrency),
-		Site:        &sourcesite.Site{Fetcher: f},
+		Site:        adapter.Site,
 		Fetcher:     f,
+		NoComments:  adapter.NoComments,
+		Preflight:   adapter.Preflight,
 	}
 	if mode != pipeline.SyncComments {
 		opts.From = in.From
@@ -100,6 +125,7 @@ func (e *SyncExecutor) Run(ctx context.Context, mode pipeline.Mode, in SyncInput
 	if mode != pipeline.SyncComments {
 		if reg, rerr := registry.Load(e.Root); rerr == nil {
 			reg.Upsert(name, in.URL)
+			reg.SetKind(name, siteresolve.Stored(adapter.Kind))
 			reg.Touch(name, time.Now())
 			_ = reg.Save()
 		}
@@ -151,8 +177,10 @@ func (s *Server) updateAll(ctx context.Context, in UpdateAllInput) (UpdateAllOut
 	if err != nil {
 		return UpdateAllOutput{}, err
 	}
-	if active := reg.ActiveNames(); len(active) > 0 {
-		first, _ := reg.Get(active[0])
+	// The cookie is for the source site, so the User-Agent probe uses
+	// the first active source entry.
+	if probe, ok := pipeline.FirstSourceEntry(reg); ok {
+		first, _ := reg.Get(probe)
 		if healed, changed, herr := f.HealUserAgent(runCtx, first.URL); herr != nil {
 			if errors.Is(herr, fetcher.ErrCloudflareExpired) {
 				return UpdateAllOutput{}, MapError(herr)
@@ -171,7 +199,7 @@ func (s *Server) updateAll(ctx context.Context, in UpdateAllInput) (UpdateAllOut
 		ask = func(string, error) string { return in.Domain }
 	}
 	res, err := pipeline.UpdateAll(runCtx, pipeline.UpdateAllOpts{
-		Root: s.opts.Root, Registry: reg, Site: &sourcesite.Site{Fetcher: f}, Fetcher: f,
+		Root: s.opts.Root, Registry: reg, Fetcher: f, Logger: s.log,
 		Concurrency: defaultConcurrency(in.Concurrency), AskDomain: ask,
 	})
 	out := UpdateAllOutput{DomainMoved: res.DomainMoved, NewHost: res.NewHost}

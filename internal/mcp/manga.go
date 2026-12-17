@@ -11,6 +11,7 @@ import (
 	"github.com/anhpham/downloader/internal/archive"
 	"github.com/anhpham/downloader/internal/pipeline"
 	"github.com/anhpham/downloader/internal/registry"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 type MangaEntry struct {
@@ -60,6 +61,11 @@ func fillRegistryFields(e *MangaEntry, reg *registry.Registry) {
 	if en, ok := reg.Get(e.Name); ok {
 		e.URL = en.URL
 		e.Finished = en.Finished
+		// A site with no comments page has no comments to miss. For with
+		// a nil fetcher only reads the kind's capabilities.
+		if a, err := siteresolve.For(siteresolve.Kind(en.Kind), nil, nil); err == nil && a.NoComments {
+			e.MissingComments = 0
+		}
 		if !en.LastSynced.IsZero() {
 			e.LastSynced = en.LastSynced.UTC().Format(time.RFC3339)
 		}

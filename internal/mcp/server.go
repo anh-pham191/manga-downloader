@@ -41,6 +41,7 @@ func New(opts Opts) (*Server, error) {
 		Root:        opts.Root,
 		CookiesPath: opts.CookiesPath,
 		RunState:    s.runState,
+		Logger:      opts.Logger,
 	}
 	s.register()
 	return s, nil

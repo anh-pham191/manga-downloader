@@ -17,6 +17,7 @@ import (
 	"github.com/anhpham/downloader/internal/layout"
 	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/site"
+	sourcesite "github.com/anhpham/downloader/internal/site/source"
 )
 
 // requireEncoder skips a test that needs avifenc when it is not
@@ -112,7 +113,8 @@ func TestExecuteTask_LeavesOnlyAVIFPages(t *testing.T) {
 	requireEncoder(t)
 	scratch := t.TempDir()
 	task := Task{Number: "1", URL: "https://example.com/m-chap-1", Folder: "chap-1", Kind: Both}
-	opts := Opts{Fetcher: &fakeFetcher{chapterHTML: chapterHTML(t), imageBytes: testJPEG(t)}}
+	f := &fakeFetcher{chapterHTML: chapterHTML(t), imageBytes: testJPEG(t)}
+	opts := Opts{Site: &sourcesite.Site{Fetcher: f}, Fetcher: f}
 
 	fetched := false
 	missing, err := executeTask(context.Background(), task, scratch, opts, func() { fetched = true })
@@ -134,11 +136,12 @@ func TestExecuteTask_UnreadableImageBecomesNotice(t *testing.T) {
 	task := Task{Number: "1", URL: "https://example.com/m-chap-1", Folder: "chap-1", Kind: Both}
 	// A 200 response with an HTML body under a .jpg URL, for pages 1 and 3.
 	html := []byte("<html>error</html>")
-	opts := Opts{Fetcher: &fakeFetcher{
+	f := &fakeFetcher{
 		chapterHTML: chapterHTML(t),
 		imageBytes:  testJPEG(t),
 		imageBodies: map[string][]byte{"/0.jpg": html, "/2.jpg": html},
-	}}
+	}
+	opts := Opts{Site: &sourcesite.Site{Fetcher: f}, Fetcher: f}
 
 	missing, err := executeTask(context.Background(), task, scratch, opts, func() {})
 	if err != nil {
@@ -154,7 +157,8 @@ func TestExecuteTask_EveryImageUnreadableFails(t *testing.T) {
 	requireEncoder(t)
 	scratch := t.TempDir()
 	task := Task{Number: "1", URL: "https://example.com/m-chap-1", Folder: "chap-1", Kind: Both}
-	opts := Opts{Fetcher: &fakeFetcher{chapterHTML: chapterHTML(t), imageBytes: []byte("<html>error</html>")}}
+	f := &fakeFetcher{chapterHTML: chapterHTML(t), imageBytes: []byte("<html>error</html>")}
+	opts := Opts{Site: &sourcesite.Site{Fetcher: f}, Fetcher: f}
 
 	if _, err := executeTask(context.Background(), task, scratch, opts, func() {}); err == nil {
 		t.Fatal("want an error when no image in the chapter is readable")
