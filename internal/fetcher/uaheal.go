@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -116,6 +115,10 @@ func (h *HTTPFetcher) probe(ctx context.Context, url, ua string) (int, error) {
 // UserAgent reports the User-Agent currently in use.
 func (h *HTTPFetcher) UserAgent() string { return h.userAgent }
 
+// SetUserAgent replaces the User-Agent in use, as when update-all puts
+// back the one a run settled on after a later probe tried another.
+func (h *HTTPFetcher) SetUserAgent(ua string) { h.userAgent = ua }
+
 // HealUserAgent verifies the stored User-Agent against probeURL and,
 // if Cloudflare rejects it, searches nearby Chrome major versions for
 // one the existing cf_clearance is bound to. It reports the healed UA
@@ -147,28 +150,15 @@ func (h *HTTPFetcher) HealUserAgent(ctx context.Context, probeURL string) (strin
 
 // SaveUserAgent rewrites user_agent in the cookie file, leaving the
 // cookies themselves untouched so a healed UA survives to the next
-// run instead of being re-probed every time.
+// run instead of being re-probed every time. It writes under the cookie
+// file's lock (updateCookieFile), so a token set meanwhile is kept.
 func SaveUserAgent(path, ua string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	enc, err := json.Marshal(ua)
-	if err != nil {
-		return err
-	}
-	raw["user_agent"] = enc
-	out, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return updateCookieFile(path, func(raw map[string]json.RawMessage) error {
+		enc, err := json.Marshal(ua)
+		if err != nil {
+			return err
+		}
+		raw["user_agent"] = enc
+		return nil
+	})
 }

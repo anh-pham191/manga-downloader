@@ -1,0 +1,10 @@
+{"data":[
+{"comic_id":1000,"chapter_id":208,"chapter_name":"Chapter 13","chapter_slug":"chapter-13","chapter_num":"13","image_num":10},
+{"comic_id":1000,"chapter_id":207,"chapter_name":"Chapter 12.5","chapter_slug":"chapter-12-5","chapter_num":"12.50","image_num":10},
+{"comic_id":1000,"chapter_id":206,"chapter_name":"Chapter 12","chapter_slug":"chapter-12","chapter_num":12,"image_num":10},
+{"comic_id":1000,"chapter_id":205,"chapter_name":"Chapter 11","chapter_slug":"chapter-11","chapter_num":11,"image_num":10},
+{"comic_id":1000,"chapter_id":204,"chapter_name":"Chapter 11 (old upload)","chapter_slug":"chapter-11-old","chapter_num":11.0,"image_num":10},
+{"comic_id":1000,"chapter_id":203,"chapter_name":"Extra","chapter_slug":"extra","chapter_num":"extra","image_num":10},
+{"comic_id":1000,"chapter_id":202,"chapter_name":"Notice","chapter_slug":"notice","chapter_num":null,"image_num":1},
+{"comic_id":1000,"chapter_id":201,"chapter_name":"Chapter 1","chapter_slug":"chapter-1","chapter_num":1,"image_num":10}
+]}

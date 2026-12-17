@@ -25,22 +25,40 @@ func AsRefusal(err error, what string) error {
 	return fmt.Errorf("%s: %w", what, ErrSiteRefused)
 }
 
-// ForbiddenAsRefusal wraps f so a 403 reads as ErrSiteRefused. A run on
-// a site other than the original source reads through it: the real
-// fetcher reports every 403 as ErrCloudflareExpired, which there would
-// abort chapters and ask for a cookie that cannot help.
+// ForbiddenAsRefusal wraps f so every 403 reads as ErrSiteRefused. A
+// run on a site the cf_clearance cookie is not for reads through it:
+// the real fetcher reports every 403 as ErrCloudflareExpired, which
+// there would abort chapters and ask for a token that cannot help.
 func ForbiddenAsRefusal(f Fetcher) Fetcher {
-	return refusalFetcher{f}
+	return refusalFetcher{inner: f, refuses: func(string) bool { return true }}
 }
 
-type refusalFetcher struct{ inner Fetcher }
+// ForbiddenOffHost wraps f so a 403 from any registrable domain other
+// than pageDomain reads as ErrSiteRefused, and one from pageDomain stays
+// ErrCloudflareExpired. A site whose pages need their own cf_clearance
+// but whose images come from a CDN reads through it: the CDN's 403 is
+// one refused image, the page host's is that site's token expiring.
+func ForbiddenOffHost(f Fetcher, pageDomain string) Fetcher {
+	return refusalFetcher{inner: f, refuses: func(u string) bool { return DomainOf(u) != pageDomain }}
+}
+
+type refusalFetcher struct {
+	inner   Fetcher
+	refuses func(url string) bool
+}
 
 func (r refusalFetcher) Get(ctx context.Context, req Request) (*Response, error) {
 	resp, err := r.inner.Get(ctx, req)
-	return resp, AsRefusal(err, req.URL)
+	if r.refuses(req.URL) {
+		err = AsRefusal(err, req.URL)
+	}
+	return resp, err
 }
 
 func (r refusalFetcher) Post(ctx context.Context, req Request, form url.Values) (*Response, error) {
 	resp, err := r.inner.Post(ctx, req, form)
-	return resp, AsRefusal(err, "POST "+req.URL)
+	if r.refuses(req.URL) {
+		err = AsRefusal(err, "POST "+req.URL)
+	}
+	return resp, err
 }

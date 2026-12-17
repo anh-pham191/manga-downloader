@@ -20,6 +20,7 @@ import (
 	"github.com/anhpham/downloader/internal/layout"
 	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/site"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 type Opts struct {
@@ -41,12 +42,12 @@ type Opts struct {
 	// Preflight checks for any tools the site needs beyond the AVIF
 	// encoder. It runs once, only when there is work. nil means none.
 	Preflight func() error
-	// ForbiddenIsRefusal is set for a site the cf_clearance cookie is
-	// not for. The run then reads every 403, from the site adapter and
-	// from Fetcher, as fetcher.ErrSiteRefused: one refused image becomes
-	// a placeholder like any other miss, and nothing reports cookie
-	// expiry. The zero value keeps a 403 as fetcher.ErrCloudflareExpired.
-	ForbiddenIsRefusal bool
+	// Forbidden says which 403s, from the site adapter and from Fetcher,
+	// are the site refusing (fetcher.ErrSiteRefused: one refused image
+	// becomes a placeholder like any other miss) rather than its token
+	// expiring. The zero value keeps every 403 as
+	// fetcher.ErrCloudflareExpired. See forbiddenReaders.
+	Forbidden siteresolve.ForbiddenPolicy
 }
 
 var (
@@ -71,10 +72,7 @@ func Run(ctx context.Context, opts Opts) error {
 // RunResult is Run plus a count of what changed.
 func RunResult(ctx context.Context, opts Opts) (Result, error) {
 	var res Result
-	if opts.ForbiddenIsRefusal {
-		opts.Site = refusalSite{opts.Site}
-		opts.Fetcher = fetcher.ForbiddenAsRefusal(opts.Fetcher)
-	}
+	opts.Site, opts.Fetcher = forbiddenReaders(opts)
 	if opts.Mode == SyncComments && opts.NoComments {
 		if opts.Logger != nil {
 			opts.Logger.Println("this site has no comments; nothing to do")
@@ -462,18 +460,46 @@ func convertMarked(ctx context.Context, scratchRoot string, opts Opts) (int, err
 	return total, nil
 }
 
-// refusalSite reads a 403 from the site adapter as the site refusing,
-// for a run with Opts.ForbiddenIsRefusal.
-type refusalSite struct{ site.Site }
+// forbiddenReaders wraps the run's site adapter and fetcher so a 403
+// reads as opts.Forbidden says. Under ForbiddenPageHost the page domain
+// is the registrable domain of the title's URL. Only the run's own reads
+// are wrapped: the preflight and the User-Agent heal read through the
+// raw fetcher, so a host with no token still reads as Cloudflare.
+func forbiddenReaders(opts Opts) (site.Site, fetcher.Fetcher) {
+	switch opts.Forbidden {
+	case siteresolve.ForbiddenRefusal:
+		always := func(string) bool { return true }
+		return refusalSite{opts.Site, always}, fetcher.ForbiddenAsRefusal(opts.Fetcher)
+	case siteresolve.ForbiddenPageHost:
+		page := fetcher.DomainOf(opts.MangaURL)
+		offHost := func(u string) bool { return fetcher.DomainOf(u) != page }
+		return refusalSite{opts.Site, offHost}, fetcher.ForbiddenOffHost(opts.Fetcher, page)
+	default:
+		return opts.Site, opts.Fetcher
+	}
+}
+
+// refusalSite reads a 403 from the site adapter as the site refusing
+// when refuses holds for the URL the call was for.
+type refusalSite struct {
+	site.Site
+	refuses func(url string) bool
+}
 
 func (r refusalSite) ListChapters(ctx context.Context, mangaURL string) ([]site.Chapter, error) {
 	chs, err := r.Site.ListChapters(ctx, mangaURL)
-	return chs, fetcher.AsRefusal(err, mangaURL)
+	if r.refuses(mangaURL) {
+		err = fetcher.AsRefusal(err, mangaURL)
+	}
+	return chs, err
 }
 
 func (r refusalSite) ChapterImages(ctx context.Context, c site.Chapter) ([]site.ImageRef, error) {
 	refs, err := r.Site.ChapterImages(ctx, c)
-	return refs, fetcher.AsRefusal(err, c.URL)
+	if r.refuses(c.URL) {
+		err = fetcher.AsRefusal(err, c.URL)
+	}
+	return refs, err
 }
 
 func filterRange(in []site.Chapter, from, to int) []site.Chapter {

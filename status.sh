@@ -2,8 +2,8 @@
 # status.sh — quick "what's the downloader doing" check.
 #
 # Usage: ./status.sh <manga-folder-name> [log-file]
-# Example: ./status.sh "Hunter x Hunter"
-#          ./status.sh Gintama /tmp/gintama.log
+# Example: ./status.sh "Sample Manga"
+#          ./status.sh "Sample Manga" /tmp/sample-manga.log
 set -u
 
 manga="${1:-}"
@@ -40,8 +40,8 @@ cookie_state="cookie ok"
 # Only flag expiry when the process has stopped: a live process means
 # either the cookie still works, or the binary would already have
 # exited.
-if [[ "$state" == "STOPPED" && -f "$log" ]] && tail -3 "$log" | grep -q "cloudflare cookie likely expired"; then
-  cookie_state="⚠️  cookie expired (refresh and re-run with --resume)"
+if [[ "$state" == "STOPPED" && -f "$log" ]] && tail -3 "$log" | grep -q "site returned 403"; then
+  cookie_state="⚠️  token expired or missing (run downloader set-token, then re-run with --resume)"
 fi
 
 printf '%s | done %s of %s | %s\n' "$state" "$done_count" "$total_count" "$cookie_state"

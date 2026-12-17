@@ -37,7 +37,7 @@ func TestUpdateAll_PerEntryAdapter(t *testing.T) {
 		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
 		Resolve: byKind(source, func(e registry.Entry) (siteresolve.Adapter, error) {
 			resolved = append(resolved, e.URL)
-			return siteresolve.Adapter{Site: other, Kind: siteresolve.Kind(e.Kind), NoComments: true, Preflight: preflight}, nil
+			return siteresolve.Adapter{Site: other, Kind: siteresolve.Kind(e.Kind), NoComments: true, Preflight: preflight, Forbidden: siteresolve.ForbiddenRefusal}, nil
 		}),
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			got[o.Name] = o
@@ -58,7 +58,8 @@ func TestUpdateAll_PerEntryAdapter(t *testing.T) {
 			t.Fatalf("%s ran with %+v, want the source adapter", name, o)
 		}
 	}
-	// Preflight probes the first source entry, never the other kind.
+	// Preflight probes the first source entry, never a kind that uses
+	// no cookie.
 	if len(source.calls) != 1 || source.calls[0] != "https://old.example/a" {
 		t.Fatalf("source probes = %v", source.calls)
 	}
@@ -76,7 +77,7 @@ func TestUpdateAll_DomainMoveKeepsOtherKindURL(t *testing.T) {
 	asked := ""
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
-		AskDomain: func(old string, _ error) string { asked = old; return "new.example" },
+		AskDomain: func(_ siteresolve.Kind, old string, _ error) string { asked = old; return "new.example" },
 		Resolve: byKind(s, func(registry.Entry) (siteresolve.Adapter, error) {
 			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: otherKind}, nil
 		}),
@@ -104,7 +105,7 @@ func TestUpdateAll_NoSourceEntrySkipsPreflight(t *testing.T) {
 	ran := 0
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
-		AskDomain: func(string, error) string { t.Fatal("must not ask for a domain"); return "" },
+		AskDomain: func(siteresolve.Kind, string, error) string { t.Fatal("must not ask for a domain"); return "" },
 		Resolve: byKind(source, func(registry.Entry) (siteresolve.Adapter, error) {
 			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: otherKind}, nil
 		}),
@@ -167,19 +168,23 @@ func TestUpdateAll_ResolveErrorFailsThatEntryOnly(t *testing.T) {
 	}
 }
 
-func TestFirstSourceEntry(t *testing.T) {
+func TestFirstEntryOfGroup(t *testing.T) {
 	reg := mixedReg(t)
-	name, ok := FirstSourceEntry(reg)
+	name, ok := FirstEntryOfGroup(reg, siteresolve.KindSource, "old.example")
 	if !ok || name != "A" {
-		t.Fatalf("FirstSourceEntry = %q %v, want A", name, ok)
+		t.Fatalf("FirstEntryOfGroup = %q %v, want A", name, ok)
+	}
+	if name, _ := FirstEntryOfGroup(reg, "", "old.example"); name != "A" {
+		t.Fatalf("the empty kind must mean the source, got %q", name)
 	}
 	reg.SetFinished("A", true)
-	if name, _ := FirstSourceEntry(reg); name != "B" {
+	if name, _ := FirstEntryOfGroup(reg, siteresolve.KindSource, "old.example"); name != "B" {
 		t.Fatalf("finished entries must be skipped, got %q", name)
 	}
-	only := newReg(t, map[string]string{"M": "https://other.example/m/"})
-	only.SetKind("M", otherKind)
-	if _, ok := FirstSourceEntry(only); ok {
-		t.Fatal("no source entry should report false")
+	if name, _ := FirstEntryOfGroup(reg, otherKind, "other.example"); name != "0-other" {
+		t.Fatalf("other kind = %q, want 0-other", name)
+	}
+	if _, ok := FirstEntryOfGroup(reg, siteresolve.KindSource, "other.example"); ok {
+		t.Fatal("no source entry on other.example should report false")
 	}
 }

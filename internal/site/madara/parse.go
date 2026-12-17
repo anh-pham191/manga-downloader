@@ -19,12 +19,6 @@ import (
 // `tap-12`, `tap-12-5`, `tap-12_5` and `tap-12.5`.
 var slugNumberRE = regexp.MustCompile(`(?:^|[^0-9])([0-9]+)(?:[._-]([0-9]+))?$`)
 
-// listedChapter is one chapter link as the list gives it.
-type listedChapter struct {
-	url, title, number string
-	hasNumber          bool
-}
-
 // ParseChapters reads the chapter list returned by the AJAX chapters
 // endpoint. It returns the chapters in ascending order, plus one
 // human-readable note for each link it numbered by position or dropped.
@@ -46,7 +40,8 @@ func ParseChapters(html []byte, mangaURL string) ([]site.Chapter, []string, erro
 	}
 
 	var (
-		listed  []listedChapter // list order: newest first
+		listed  []site.Numbered       // list order: newest first
+		titles  = map[string]string{} // chapter URL -> link text
 		notes   []string
 		seenURL = map[string]bool{}
 	)
@@ -62,15 +57,11 @@ func ParseChapters(html []byte, mangaURL string) ([]site.Chapter, []string, erro
 		}
 		seenURL[abs] = true
 		number, ok := numberFromURL(abs)
-		listed = append(listed, listedChapter{
-			url:       abs,
-			title:     strings.Join(strings.Fields(s.Text()), " "),
-			number:    number,
-			hasNumber: ok,
-		})
+		listed = append(listed, site.Numbered{URL: abs, Number: number, HasNumber: ok})
+		titles[abs] = strings.Join(strings.Fields(s.Text()), " ")
 	})
 
-	notes = append(notes, numberByPosition(listed)...)
+	notes = append(notes, site.NumberByPosition(listed)...)
 
 	var chapters []site.Chapter
 	byNumber := map[string]string{} // number -> URL that took it
@@ -78,12 +69,12 @@ func ParseChapters(html []byte, mangaURL string) ([]site.Chapter, []string, erro
 		// Two links with one number would share a folder, and two tasks
 		// writing one folder at once corrupt it. The site lists newest
 		// first, so the first link is the current upload.
-		if prev, taken := byNumber[c.number]; taken {
-			notes = append(notes, fmt.Sprintf("skipped chapter %s: number %s is already taken by %s", c.url, c.number, prev))
+		if prev, taken := byNumber[c.Number]; taken {
+			notes = append(notes, fmt.Sprintf("skipped chapter %s: number %s is already taken by %s", c.URL, c.Number, prev))
 			continue
 		}
-		byNumber[c.number] = c.url
-		chapters = append(chapters, site.Chapter{Number: c.number, Title: c.title, URL: c.url})
+		byNumber[c.Number] = c.URL
+		chapters = append(chapters, site.Chapter{Number: c.Number, Title: titles[c.URL], URL: c.URL})
 	}
 
 	sort.SliceStable(chapters, func(i, j int) bool {
@@ -93,42 +84,6 @@ func ParseChapters(html []byte, mangaURL string) ([]site.Chapter, []string, erro
 		return nil, notes, fmt.Errorf("no chapters found for %s — selectors may need updating", mangaURL)
 	}
 	return chapters, notes, nil
-}
-
-// numberByPosition gives every numberless chapter in listed (newest
-// first) its position number, counted from the oldest, and returns a
-// note for each: "K" when no chapter has a slug number, "0.K" when
-// some do. A "0.K" a slug already holds (chapter 0.5, say) is passed
-// over, so the two never clash and neither chapter is dropped.
-func numberByPosition(listed []listedChapter) []string {
-	taken := map[string]bool{}
-	for _, c := range listed {
-		if c.hasNumber {
-			taken[c.number] = true
-		}
-	}
-	anyNumbered := len(taken) > 0
-	var notes []string
-	k := 0
-	for i := len(listed) - 1; i >= 0; i-- {
-		if listed[i].hasNumber {
-			continue
-		}
-		var number string
-		for {
-			k++
-			number = strconv.Itoa(k)
-			if anyNumbered {
-				number = "0." + number
-			}
-			if !taken[number] {
-				break
-			}
-		}
-		listed[i].number = number
-		notes = append(notes, fmt.Sprintf("numbered by position: %s -> %s", listed[i].url, number))
-	}
-	return notes
 }
 
 // ParseChapterImages reads a chapter page's `div.reading-content`. A

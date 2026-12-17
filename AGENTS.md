@@ -6,8 +6,11 @@ what is non-obvious from reading the code.
 
 ## What this is
 
-A single-binary Go CLI that mirrors a manga from a Cloudflare-
-protected source site to local disk. See [`README.md`](./README.md)
+A single-binary Go CLI that mirrors a manga from a manga site to local
+disk. Three kinds of site: the original source (`internal/site/source/`,
+empty kind), Madara theme sites (`madara`) and "ComicService.asmx"
+platform sites (`comicservice`); the source and comicservice sites are
+behind Cloudflare. See [`README.md`](./README.md)
 for end-user docs and [`PLAN.md`](./PLAN.md) for the design +
 acceptance criteria the v1 implementation was built against.
 
@@ -20,6 +23,7 @@ Read the folder's instructions file before editing there.
 | [`internal/pageformat/`](./internal/pageformat/AGENTS.md) | Converting a chapter folder's pages to AVIF: format sniffing, encoder lookup and settings, notice fallback. |
 | [`internal/siteresolve/`](./internal/siteresolve/AGENTS.md) | Mapping a site kind to its adapter and capabilities (comments, extra tool checks); detecting the kind of a new URL. |
 | [`internal/site/madara/`](./internal/site/madara/AGENTS.md) | Adapter for WordPress "Madara" theme sites: AJAX chapter list, chapter numbers from slugs, image or Drive PDF chapter pages. |
+| [`internal/site/comicservice/`](./internal/site/comicservice/AGENTS.md) | Adapter for "ComicService.asmx" platform sites: JSON chapter list, chapter numbers from `chapter_num`, page images and their CDN Referer. |
 | [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
 | [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
 
@@ -66,28 +70,59 @@ Read the folder's instructions file before editing there.
   (`pageformat.ErrStemClash`) is logged and its scratch folder removed,
   so it is downloaded again (this run, if planned) and never blocks
   staging. Any other conversion error fails the run and deletes nothing.
-- **403 = Cloudflare expiry, on the source site only.** The fetcher
-  surfaces every 403 as `fetcher.ErrCloudflareExpired`. Don't retry it.
-  The cookie is for the original source site only, so an adapter with
-  `siteresolve.Adapter.ForbiddenIsRefusal` (carried in
-  `pipeline.Opts`) makes `RunResult` read the site and the fetcher
-  through `fetcher.ForbiddenAsRefusal` / `fetcher.AsRefusal`: there a
-  403 is `fetcher.ErrSiteRefused`, which never wraps the Cloudflare
-  error. A refused image is a placeholder; the CLI prints "site
-  refused", never a cookie refresh.
-  `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
-  `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
-  A 403 before the kind is known (`siteresolve.Resolve` detecting a
-  new URL) is read as the source's, like any unrecognised page.
+- **What a 403 means is the kind's `siteresolve.ForbiddenPolicy`.**
+  The fetcher surfaces every 403 as `fetcher.ErrCloudflareExpired`;
+  don't retry it. `siteresolve.Adapter.Forbidden` (carried as
+  `pipeline.Opts.Forbidden`) decides which 403s `RunResult` turns into
+  `fetcher.ErrSiteRefused` (never wraps the Cloudflare error; a refused
+  image is a placeholder, and the CLI prints "site refused"):
+  `ForbiddenExpiry` (zero value, the source) none, so a 403 from its
+  separate image host still aborts the chapter; `ForbiddenPageHost`
+  (comicservice) those whose request's registrable domain differs from
+  the title page's (`fetcher.ForbiddenOffHost`, its image CDN);
+  `ForbiddenRefusal` (Madara) all. Only the run's own reads are wrapped:
+  the preflight and the User-Agent heal read through the raw fetcher.
+  Each Cloudflare site has its own `cf_clearance`, set per registrable
+  domain with `downloader set-token`; token expiry prints
+  `forbiddenHint`'s `<host>: token expired or missing — run "downloader
+  set-token <host> <value>"`. The cookie file keeps one `user_agent`:
+  every token is pasted from the owner's one browser. Writers
+  (`SetClearance`, `SaveUserAgent`) lock `cookies.json.lock`, re-read,
+  and replace the file by rename.
+  `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`.
+  A 403 before the kind is known (the User-Agent heal or
+  `siteresolve.Resolve` on a URL the registry does not hold) goes
+  through `siteresolve.ForbiddenBeforeKind`: it names the host and says
+  to set that host's token or register with `--kind`, and still wraps
+  `ErrCloudflareExpired`. The heal stays before `Resolve`, so a Chrome
+  update is still repaired silently; `register` has no heal.
 - **Registry is the source of truth for manga URLs.** `<root>/.registry.json`
   (`internal/registry`). `update-all` never scans archives for URLs;
   an archive without an entry is invisible to it until `register`ed.
   `Registry.Save` re-reads the file under its lock and replays only this
   process's own changes, so a long `update-all` cannot drop an entry or
   kind another process wrote meanwhile.
-- **Domain-moved vs token-expired is decided by `fetcher.Classify`.**
-  403 → Cloudflare, always. DNS/connect/TLS → host unreachable. Only the
-  latter may prompt for a new domain. Don't merge these paths.
+- **`update-all` works per (kind, host) group.** `--kind a[,b]` limits
+  a run to those kinds (empty kind = source); runs of different kinds
+  may run at once. Before any entry runs, each group whose kind uses the
+  cookie (`Forbidden != ForbiddenRefusal`; Madara never) gets one
+  User-Agent heal and one probe of its first active entry
+  (`FirstEntryOfGroup`). A group's host drops a leading "www." (one
+  token covers both spellings). A 403, a heal error, or an unanswered
+  domain move stops only that group (`StoppedGroup`), as do a 403
+  mid-run on a cookie kind (`stopsGroup`) and missing tools (every host
+  of the kind); the CLI prints a hint per stopped group, token stops
+  last (`status.sh` reads the last 3 lines for "site returned 403"),
+  and exits 1. Only a missing encoder or a failed registry save ends
+  the whole run with an error. The first group to verify a
+  User-Agent settles it for the run: a later group whose token needs
+  another stops with "tokens from different Chrome versions — run with
+  --kind", and the settled one is put back.
+- **Domain-moved vs token-expired is decided by `fetcher.Classify`**
+  on raw-fetcher reads (the preflight). There a 403 → Cloudflare
+  (that host's token), always, whatever the kind's policy; DNS/connect/
+  TLS → host unreachable. Only the latter may prompt for a new domain.
+  Don't merge these paths.
 
 ## Architecture seams
 
@@ -118,10 +153,10 @@ Read the folder's instructions file before editing there.
   unreadable PDF fails the chapter, never a single-page placeholder.
   The pages then go through `pageformat.ConvertDir` like any other.
 - **`pipeline.UpdateAll`** — iterates the registry running `Resume`;
-  injectable `Runner`/`AskDomain` for tests. `Resolve` gives every
-  entry its adapter (default: `siteresolve.For` with the run's fetcher
-  and logger). Only the first source entry is probed, and a domain move
-  rewrites the host of every source entry, never another kind's.
+  injectable `Runner`/`AskDomain`/`Healer` for tests. `Resolve` gives
+  every entry its adapter once per run (default: `siteresolve.For` with
+  the run's fetcher and logger). A domain move rewrites only the entries
+  of that group's kind on that group's old host.
 
 If you're adding a new kind of site, your work is almost entirely
 inside `internal/site/<platform>/`, plus its case in
@@ -129,6 +164,10 @@ inside `internal/site/<platform>/`, plus its case in
 `fetcher`.
 
 ## Comments
+
+Only the original source has comments this tool reads; Madara and
+comicservice adapters set `NoComments`, so their chapters get no
+comments page and `sync-comments` does nothing for them.
 
 Each chapter's reader comments are scraped and rendered into a single
 comments page inside the chapter folder (the `zzz-` prefix sorts it
@@ -243,21 +282,24 @@ The script lives in this repo at `package-cbz.sh`.
 
 ## Domain rebrands
 
-The source site has been observed to rebrand (changing TLD or full
-domain) periodically. Symptoms look identical to a Cloudflare
-expiry — every request 403s — but cookie refreshes don't help. To
-diagnose: `curl -sIL https://<old-domain>/` and watch for a
-redirect to a new host. Fix: update the URL passed to the binary,
-change `domain` in `cookies.json`, and `sed`-rewrite the URLs in
-every `<manga-root>/.chapters.json` to the new host.
+Sites rebrand (a new TLD or a new domain) now and then. An unreachable
+host (DNS, connect, TLS) makes `update-all` ask for that group's new
+host, or take it from `--domain` (which needs exactly one `--kind`, and
+answers only the first unreachable group of it; any later one stops
+with the domain-move hint).
+The candidate is probed first: if it answers, the entries of that kind
+on the old host are rewritten; if it answers 403, nothing is rewritten
+and the run says to `downloader set-token <newhost> <value>` and re-run
+with `--kind <kind> --domain <newhost>`. A move that still 403s with a
+fresh token looks like expiry: `curl -sIL https://<old-domain>/` shows
+the redirect. Cached chapter URLs in `<manga-root>/.chapters.json` keep
+the old host until rewritten with `sed`.
 
 ## Known limitations
 
-- Two kinds of site: the original source (`internal/site/source/`)
-  and Madara theme sites (`internal/site/madara/`). `discover` searches
-  only the original source. `register` detects the kind with one GET
-  of a new or changed URL (which needs the cookie file); `--kind` skips
-  the request.
+- `discover` searches only the original source. `register` detects
+  the kind with one GET of a new or changed URL (which needs the cookie
+  file); `--kind` skips the request.
 - The cookie file is required even when only Madara sites are
   registered.
 - Drive PDFs are held in memory and share the fetcher's 90 s
@@ -265,8 +307,8 @@ every `<manga-root>/.chapters.json` to the new host.
   attempt (follow-up: stream to disk with a longer timeout).
 - Comments are capped at 5 top-level pages per chapter (replies to
   those comments are included; see [Comments](#comments)).
-- Cookie expires mid-run on very long mangas; the user has to
-  refresh and re-invoke with `--resume`. There is no automated
+- Cookie expires mid-run on very long mangas; the user has to run
+  `set-token` with a fresh value and re-invoke with `--resume`. There is no automated
   refresh path because re-solving Turnstile requires a human.
 - No CBZ packaging *during* download (use `package-cbz.sh`
   afterwards). No `ComicInfo.xml`. No watch mode.

@@ -69,9 +69,9 @@ func TestUpdateAll_DefaultResolveUsesSiteresolve(t *testing.T) {
 	}
 }
 
-// A domain move rewrites every source entry, whatever host it was on,
-// and leaves entries of other kinds alone.
-func TestUpdateAll_DomainMoveRewritesEverySourceEntry(t *testing.T) {
+// A domain move rewrites the source entries on the unreachable host
+// only, and leaves other hosts and other kinds alone.
+func TestUpdateAll_DomainMoveRewritesOnlyTheOldHost(t *testing.T) {
 	reg := mixedReg(t)
 	reg.Upsert("C", "https://stale.example/c?x=1")
 	s := &scriptedSite{
@@ -80,7 +80,7 @@ func TestUpdateAll_DomainMoveRewritesEverySourceEntry(t *testing.T) {
 	}
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
-		AskDomain: func(string, error) string { return "new.example" },
+		AskDomain: func(siteresolve.Kind, string, error) string { return "new.example" },
 		Resolve: byKind(s, func(registry.Entry) (siteresolve.Adapter, error) {
 			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: otherKind}, nil
 		}),
@@ -93,7 +93,7 @@ func TestUpdateAll_DomainMoveRewritesEverySourceEntry(t *testing.T) {
 	want := map[string]string{
 		"A":       "https://new.example/a",
 		"B":       "https://new.example/b",
-		"C":       "https://new.example/c?x=1",
+		"C":       "https://stale.example/c?x=1",
 		"0-other": "https://other.example/manga/m/",
 	}
 	for name, u := range want {

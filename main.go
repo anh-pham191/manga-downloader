@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -36,6 +37,8 @@ func main() {
 		os.Exit(runFinish(os.Args[2:], true))
 	case "unfinish":
 		os.Exit(runFinish(os.Args[2:], false))
+	case "set-token":
+		os.Exit(runSetToken(os.Args[2:]))
 	}
 	mode, ok := parseMode(os.Args[1])
 	if !ok {
@@ -97,35 +100,9 @@ func main() {
 		reg = nil
 	}
 
-	// Preflight the User-Agent before doing any real work. cf_clearance
-	// is bound to the UA of the browser that solved the challenge, and
-	// that browser drifts ahead of whatever was last pasted into
-	// cookies.json every time Chrome updates. Probing repairs the drift
-	// silently instead of failing the whole run with a 403. The cookie
-	// is for the source site only, so a manga the registry knows to be
-	// another kind is not probed.
-	if probesUserAgent(reg, slug, mangaURL) {
-		if healed, changed, herr := f.HealUserAgent(context.Background(), mangaURL); herr != nil {
-			fmt.Fprintln(os.Stderr, herr)
-			if h := forbiddenHint(herr, *cookiesPath); h != "" {
-				fmt.Fprintln(os.Stderr, h)
-			}
-			os.Exit(1)
-		} else if changed {
-			fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", healed)
-			if serr := fetcher.SaveUserAgent(*cookiesPath, healed); serr != nil {
-				fmt.Fprintln(os.Stderr, "warning: could not persist healed user-agent:", serr)
-			}
-		}
-	}
-
 	logger := log.New(os.Stderr, "", 0)
-	adapter, err := siteresolve.Resolve(context.Background(), f, logger, reg, slug, mangaURL)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if h := forbiddenHint(err, *cookiesPath); h != "" {
-			fmt.Fprintln(os.Stderr, h)
-		}
+	adapter, ok := resolveAdapter(context.Background(), os.Stderr, f, f.HealUserAgent, *cookiesPath, reg, logger, slug, mangaURL)
+	if !ok {
 		os.Exit(1)
 	}
 
@@ -134,21 +111,21 @@ func main() {
 	}
 
 	err = pipeline.Run(context.Background(), pipeline.Opts{
-		Mode:               mode,
-		MangaURL:           mangaURL,
-		Root:               *out,
-		Name:               slug,
-		From:               *from,
-		To:                 *to,
-		Concurrency:        *concurrency,
-		Site:               adapter.Site,
-		Fetcher:            f,
-		Verbose:            *verbose,
-		RefreshComments:    *refreshComments,
-		Logger:             logger,
-		NoComments:         adapter.NoComments,
-		Preflight:          adapter.Preflight,
-		ForbiddenIsRefusal: adapter.ForbiddenIsRefusal,
+		Mode:            mode,
+		MangaURL:        mangaURL,
+		Root:            *out,
+		Name:            slug,
+		From:            *from,
+		To:              *to,
+		Concurrency:     *concurrency,
+		Site:            adapter.Site,
+		Fetcher:         f,
+		Verbose:         *verbose,
+		RefreshComments: *refreshComments,
+		Logger:          logger,
+		NoComments:      adapter.NoComments,
+		Preflight:       adapter.Preflight,
+		Forbidden:       adapter.Forbidden,
 	})
 	switch {
 	case err == nil:
@@ -164,9 +141,9 @@ func main() {
 			"no archive at", *out+"/"+slug+".cbz",
 			"— run `downloader sync-manga` first")
 		os.Exit(0)
-	case forbiddenHint(err, *cookiesPath) != "":
+	case forbiddenHint(err, hostName(mangaURL)) != "":
 		fmt.Fprintln(os.Stderr, err)
-		fmt.Fprintln(os.Stderr, forbiddenHint(err, *cookiesPath))
+		fmt.Fprintln(os.Stderr, forbiddenHint(err, hostName(mangaURL)))
 		os.Exit(1)
 	default:
 		fmt.Fprintln(os.Stderr, err)
@@ -174,14 +151,66 @@ func main() {
 	}
 }
 
-// forbiddenHint tells the user what to do about a 403, or returns ""
-// for any other error. Only the source site's 403 is cookie expiry; a
-// run on another kind of site reports fetcher.ErrSiteRefused instead,
-// which no cookie fixes.
-func forbiddenHint(err error, cookiesPath string) string {
+// healFunc probes probeURL with User-Agent candidates and returns the
+// one that works, and whether it differs from the stored one.
+type healFunc func(ctx context.Context, probeURL string) (string, bool, error)
+
+// resolveAdapter readies a sync run: it heals the User-Agent when the
+// run may read through the cookie, then resolves the adapter. On
+// failure it writes the error and what to do about it to w, and returns
+// false.
+//
+// cf_clearance is bound to the UA of the browser that solved the
+// challenge, and that browser drifts ahead of whatever was last pasted
+// into cookies.json every time Chrome updates. Healing first repairs
+// the drift silently instead of failing the run with a 403. A manga the
+// registry knows to be on a kind that uses no cookie is not probed. A
+// 403 before the kind is known could be any Cloudflare site's token, so
+// it names the host (siteresolve.ForbiddenBeforeKind).
+func resolveAdapter(ctx context.Context, w io.Writer, f fetcher.Fetcher, heal healFunc, cookiesPath string, reg *registry.Registry, logger *log.Logger, name, mangaURL string) (siteresolve.Adapter, bool) {
+	kind, known := siteresolve.Known(reg, name, mangaURL)
+	if !known || usesCookie(kind) {
+		healed, changed, err := heal(ctx, mangaURL)
+		switch {
+		case err != nil && !known && errors.Is(err, fetcher.ErrCloudflareExpired):
+			fmt.Fprintln(w, siteresolve.ForbiddenBeforeKind(mangaURL, err))
+			return siteresolve.Adapter{}, false
+		case err != nil:
+			fmt.Fprintln(w, err)
+			if h := forbiddenHint(err, hostName(mangaURL)); h != "" {
+				fmt.Fprintln(w, h)
+			}
+			return siteresolve.Adapter{}, false
+		case changed:
+			fmt.Fprintln(w, "user-agent drifted; healed to:", healed)
+			if serr := fetcher.SaveUserAgent(cookiesPath, healed); serr != nil {
+				fmt.Fprintln(w, "warning: could not persist healed user-agent:", serr)
+			}
+		}
+	}
+	adapter, err := siteresolve.Resolve(ctx, f, logger, reg, name, mangaURL)
+	if err != nil {
+		// A 403 here is on a page whose kind is not known, and the
+		// error already names the host and the fix.
+		fmt.Fprintln(w, err)
+		if !errors.Is(err, fetcher.ErrCloudflareExpired) {
+			if h := forbiddenHint(err, hostName(mangaURL)); h != "" {
+				fmt.Fprintln(w, h)
+			}
+		}
+		return siteresolve.Adapter{}, false
+	}
+	return adapter, true
+}
+
+// forbiddenHint tells the user what to do about a 403 from host, or
+// returns "" for any other error. Token expiry names the host whose
+// token to set; a refusal (fetcher.ErrSiteRefused) is one no token
+// fixes.
+func forbiddenHint(err error, host string) string {
 	switch {
 	case errors.Is(err, fetcher.ErrCloudflareExpired):
-		return "→ refresh cf_clearance in " + cookiesPath + " and re-run with `resume` or `sync-manga`"
+		return fmt.Sprintf("%s: token expired or missing — run \"downloader set-token %s <value>\"", host, host)
 	case errors.Is(err, fetcher.ErrSiteRefused):
 		return "→ the site refused the request (HTTP 403); a new cf_clearance will not help. Check the URL in a browser, or try again later."
 	default:
@@ -189,12 +218,20 @@ func forbiddenHint(err error, cookiesPath string) string {
 	}
 }
 
-// probesUserAgent reports whether a run for name at mangaURL should
-// probe the User-Agent: always, unless the registry already knows the
-// manga is on a site other than the source.
-func probesUserAgent(reg *registry.Registry, name, mangaURL string) bool {
-	kind, ok := siteresolve.Known(reg, name, mangaURL)
-	return !ok || siteresolve.IsSource(kind)
+// usesCookie reports whether kind's pages need a cf_clearance cookie,
+// and so a User-Agent that matches it: every kind whose 403 is not
+// always a refusal. An unknown kind is probed; its run fails later.
+func usesCookie(kind siteresolve.Kind) bool {
+	a, err := siteresolve.For(kind, nil, nil)
+	return err != nil || a.Forbidden != siteresolve.ForbiddenRefusal
+}
+
+// hostName is rawURL's host name, or rawURL itself when it has none.
+func hostName(rawURL string) string {
+	if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return rawURL
 }
 
 func parseMode(s string) (pipeline.Mode, bool) {
@@ -214,12 +251,15 @@ func usage() {
   downloader sync-manga    [flags] <manga-url>   download new chapters + comments + backfill missing comments
   downloader resume        [flags] <manga-url>   download new chapters + comments (no backfill)
   downloader sync-comments [flags] <manga-url>   backfill comments on existing archive (no new chapters; add --refresh-comments to re-scrape ALL chapters)
-  downloader update-all    [flags]               pull new chapters for every registered manga (uses resume)
+  downloader update-all    [--kind k[,k]] [--domain host] [flags]
+                                                 pull new chapters for every registered manga (uses resume)
   downloader discover      [flags]               propose source URLs for archives missing from the registry
   downloader register      [--kind kind] <name> <manga-url>   add/fix a registry entry (kind: detected from the page unless given)
   downloader list                                show registered manga
   downloader finish        <name>                mark a series finished (update-all skips it)
   downloader unfinish      <name>                clear the finished mark
+  downloader set-token     [--out root] [--cookies path] (<host> | --kind kind) <value>
+                                                 set a site's cf_clearance (--kind: the one host registered with that kind)
 
 flags:
   --out string           root directory (default: ~/Documents/Manga)
@@ -230,8 +270,9 @@ flags:
   --cookies string       path to cookie JSON
   --verbose              per-chapter progress
   --refresh-comments     re-scrape & replace comments on all archived chapters (sync-comments only)
-  --domain string        (update-all) new source host to apply if the stored one is unreachable
-  --site string          (discover) any URL on the source site (default https://truyenqqko.com/)`)
+  --kind string          (update-all) only these kinds of site, comma-separated: source, madara, comicservice
+  --domain string        (update-all) new host for the one --kind's unreachable host; needs exactly one --kind
+  --site string          (discover) any URL on the source site, e.g. https://example.com/ (default: a registered source entry's)`)
 }
 
 func defaultOutDir() string {
@@ -286,6 +327,8 @@ To create one:
   }
 
 The cookie usually lasts a few hours. When it expires you'll see a
-403 — refresh "cf_clearance" the same way and re-run with resume or sync-manga.
+403 — copy "cf_clearance" the same way and run
+"downloader set-token <host> <value>", then re-run with resume or sync-manga.
+Each Cloudflare site has its own cf_clearance; set-token adds one per host.
 `, p)
 }

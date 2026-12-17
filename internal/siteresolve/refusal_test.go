@@ -8,17 +8,17 @@ import (
 
 // The cookie is for the source site only: a 403 anywhere else is that
 // site's refusal. The zero value keeps the source's behaviour.
-func TestFor_ForbiddenIsRefusalPerKind(t *testing.T) {
-	for kind, want := range map[Kind]bool{"": false, KindSource: false, KindMadara: true} {
+func TestFor_ForbiddenPerKind(t *testing.T) {
+	for kind, want := range map[Kind]ForbiddenPolicy{"": ForbiddenExpiry, KindSource: ForbiddenExpiry, KindMadara: ForbiddenRefusal} {
 		a, err := For(kind, nopFetcher{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.ForbiddenIsRefusal != want {
-			t.Errorf("For(%q).ForbiddenIsRefusal = %v, want %v", kind, a.ForbiddenIsRefusal, want)
+		if a.Forbidden != want {
+			t.Errorf("For(%q).Forbidden = %v, want %v", kind, a.Forbidden, want)
 		}
 	}
-	if (Adapter{}).ForbiddenIsRefusal {
+	if (Adapter{}).Forbidden != ForbiddenExpiry {
 		t.Fatal("zero Adapter must read a 403 as cookie expiry")
 	}
 }
