@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -34,6 +35,43 @@ func promptDomain(in io.Reader, out io.Writer) func(siteresolve.Kind, string, er
 	}
 }
 
+// domainOnce answers the first unreachable group's question with d and
+// every later one with "": another unreachable group of the kind may be
+// a different site, so it stops with the domain-move hint instead.
+func domainOnce(d string) func(siteresolve.Kind, string, error) string {
+	used := false
+	return func(siteresolve.Kind, string, error) string {
+		if used {
+			return ""
+		}
+		used = true
+		return d
+	}
+}
+
+// tokenStopsLast orders stops so those caused by an expired or missing
+// token come last, keeping their "site returned 403" in the last lines
+// of a log (status.sh reads the last 3). Other stops keep their order.
+func tokenStopsLast(stops []pipeline.StoppedGroup) []pipeline.StoppedGroup {
+	out := slices.Clone(stops)
+	slices.SortStableFunc(out, func(a, b pipeline.StoppedGroup) int {
+		return cmpBool(errors.Is(a.Cause, fetcher.ErrCloudflareExpired), errors.Is(b.Cause, fetcher.ErrCloudflareExpired))
+	})
+	return out
+}
+
+// cmpBool orders false before true.
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
+}
+
 // stoppedHints says what stopped a group and what to do about it.
 func stoppedHints(s pipeline.StoppedGroup) []string {
 	where := string(s.Kind)
@@ -55,8 +93,9 @@ func stoppedHints(s pipeline.StoppedGroup) []string {
 }
 
 // formatSummary is the table of outcomes, the domain moves, the totals,
-// and last the stopped groups, so a token stop's "site returned 403"
-// is in the last lines of a log (status.sh reads the last 3).
+// and last the stopped groups in the order given, so a token stop's
+// "site returned 403" is in the last lines of a log once the stops are
+// ordered by tokenStopsLast (status.sh reads the last 3).
 func formatSummary(res pipeline.UpdateAllResult) string {
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
@@ -121,7 +160,7 @@ func runUpdateAll(args []string) int {
 	cookiesPath := fs.String("cookies", defaultCookiesPath(), "path to cookie JSON")
 	concurrency := fs.Int("concurrency", 4, "chapters in flight")
 	kindFlag := fs.String("kind", "", "only these kinds of site, comma-separated (default: every kind)")
-	domain := fs.String("domain", "", "new host for the one --kind's unreachable host (skips the prompt)")
+	domain := fs.String("domain", "", "new host for the first unreachable host of the one --kind (skips the prompt)")
 	verbose := fs.Bool("verbose", false, "per-manga progress to stderr")
 	fs.Parse(args) //nolint:errcheck
 
@@ -154,7 +193,10 @@ func runUpdateAll(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	healer, _ := f.(pipeline.UserAgentHealer)
+	healer, ok := f.(pipeline.UserAgentHealer)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "warning: this fetcher cannot repair its User-Agent; the User-Agent heal is off")
+	}
 
 	var logger *log.Logger
 	if *verbose {
@@ -162,8 +204,7 @@ func runUpdateAll(args []string) int {
 	}
 	ask := promptDomain(os.Stdin, os.Stderr)
 	if *domain != "" {
-		d := *domain
-		ask = func(siteresolve.Kind, string, error) string { return d }
+		ask = domainOnce(*domain)
 	}
 
 	// Site adapters' notes (chapter links numbered by position or
@@ -188,6 +229,7 @@ func runUpdateAll(args []string) int {
 		},
 		AskDomain: ask,
 	})
+	res.Stopped = tokenStopsLast(res.Stopped)
 	for _, s := range res.Stopped {
 		for _, line := range stoppedHints(s) {
 			fmt.Fprintln(os.Stderr, line)

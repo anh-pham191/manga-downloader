@@ -15,10 +15,15 @@ import (
 
 // otherKindRun runs UpdateAll over mixedReg, where the other-kind entry
 // ("0-other", first in order) fails with otherErr and both source
-// entries succeed. It returns the names that ran and the result.
-func otherKindRun(t *testing.T, otherErr error) ([]string, UpdateAllResult, error) {
+// entries succeed. extra names more entries of the other kind, on a
+// host of their own. It returns the names that ran and the result.
+func otherKindRun(t *testing.T, otherErr error, extra ...string) ([]string, UpdateAllResult, error) {
 	t.Helper()
 	reg := mixedReg(t)
+	for _, n := range extra {
+		reg.Upsert(n, "https://another.example/manga/"+n+"/")
+		reg.SetKind(n, otherKind)
+	}
 	var ran []string
 	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg,
@@ -56,18 +61,27 @@ func TestUpdateAll_OtherKind403FailsThatEntryOnly(t *testing.T) {
 	}
 }
 
-func TestUpdateAll_OtherKindToolsMissingFailsThatEntryOnly(t *testing.T) {
-	ran, res, err := otherKindRun(t, fmt.Errorf("check tools: %w", pdfpages.ErrToolsMissing))
+// Missing extra tools fail every entry of the kind the same way, so the
+// first failure stops the whole kind (Host "") and the source entries
+// still run.
+func TestUpdateAll_OtherKindToolsMissingStopsEveryEntryOfThatKind(t *testing.T) {
+	ran, res, err := otherKindRun(t, fmt.Errorf("check tools: %w", pdfpages.ErrToolsMissing), "1-other")
 	if err != nil {
 		t.Fatalf("missing poppler must not stop the source entries: %v", err)
 	}
-	if len(ran) != 3 {
-		t.Fatalf("ran %v, want every entry", ran)
+	if fmt.Sprint(ran) != "[0-other A B]" {
+		t.Fatalf("ran %v, want 0-other then the source entries", ran)
 	}
 	for _, o := range res.Outcomes {
 		if o.Name == "0-other" && (o.Status != "failed" || !errors.Is(o.Err, pdfpages.ErrToolsMissing)) {
 			t.Fatalf("other-kind outcome = %+v, want failed with ErrToolsMissing", o)
 		}
+	}
+	if got := outcomeStatus(res); got["1-other"] != "stopped" {
+		t.Fatalf("1-other = %q, want stopped", got["1-other"])
+	}
+	if len(res.Stopped) != 1 || res.Stopped[0].Kind != otherKind || res.Stopped[0].Host != "" || !errors.Is(res.Stopped[0].Cause, pdfpages.ErrToolsMissing) {
+		t.Fatalf("stopped %+v, want the whole other kind (Host \"\") on missing tools", res.Stopped)
 	}
 }
 

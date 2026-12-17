@@ -492,3 +492,54 @@ func TestUpdateAll_ConcurrentKindsKeepBothTouches(t *testing.T) {
 		}
 	}
 }
+
+// A token covers a site with and without "www.", so both spellings of a
+// host are one group: one heal, one probe, one domain question, and the
+// move rewrites the entries on either spelling.
+func TestUpdateAll_WwwAndBareHostAreOneGroup(t *testing.T) {
+	reg := newReg(t, map[string]string{
+		"a": "https://www.x.example/truyen-tranh/a",
+		"b": "https://x.example/truyen-tranh/b",
+		"c": "https://y.example/truyen-tranh/c",
+	})
+	for _, n := range []string{"a", "b", "c"} {
+		reg.SetKind(n, string(siteresolve.KindComicService))
+	}
+	dns := &net.DNSError{Err: "no such host", Name: "x.example"}
+	cs := &scriptedSite{errByHost: map[string]error{"www.x.example": dns, "x.example": dns}}
+	healer := &fakeHealer{ua: "UA"}
+	var asked, ran []string
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
+		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
+		Resolve: realKinds(map[siteresolve.Kind]site.Site{siteresolve.KindComicService: cs}),
+		Healer:  healer,
+		AskDomain: func(_ siteresolve.Kind, oldHost string, _ error) string {
+			asked = append(asked, oldHost)
+			return "new.example"
+		},
+		Runner: recordRunner(&ran, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(healer.probed) != "[www.x.example y.example]" {
+		t.Fatalf("healed against %v, want one heal per site", healer.probed)
+	}
+	if fmt.Sprint(asked) != "[x.example]" {
+		t.Fatalf("asked %v, want one question for both spellings", asked)
+	}
+	r2, _ := registry.Load(reg.Root())
+	want := map[string]string{
+		"a": "https://new.example/truyen-tranh/a",
+		"b": "https://new.example/truyen-tranh/b",
+		"c": "https://y.example/truyen-tranh/c",
+	}
+	for name, u := range want {
+		if e, _ := r2.Get(name); e.URL != u {
+			t.Errorf("%s = %s, want %s", name, e.URL, u)
+		}
+	}
+	if len(res.Stopped) != 0 || fmt.Sprint(ran) != "[a b c]" {
+		t.Fatalf("stopped %+v ran %v, want every entry run", res.Stopped, ran)
+	}
+}

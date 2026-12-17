@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pdfpages"
@@ -13,8 +14,8 @@ import (
 )
 
 // groupKey is the unit update-all heals, probes and stops: one kind of
-// site on one host. Tokens are per site, and two sites can share a kind.
-// host "" in a stop means every host of the kind.
+// site on one host (groupHost). Tokens are per site, and two sites can
+// share a kind. host "" in a stop means every host of the kind.
 type groupKey struct {
 	kind siteresolve.Kind
 	host string
@@ -227,7 +228,7 @@ func (g *groupRun) adapterFor(name string, e registry.Entry) (siteresolve.Adapte
 // host: the entry that group's User-Agent and domain-move probes use.
 // ok is false when there is none.
 func FirstEntryOfGroup(reg *registry.Registry, kind siteresolve.Kind, host string) (name string, ok bool) {
-	want := groupKey{kind: normKind(kind), host: host}
+	want := groupKey{kind: normKind(kind), host: trimWWW(host)}
 	for _, n := range reg.ActiveNames() {
 		if e, _ := reg.Get(n); keyOf(e) == want {
 			return n, true
@@ -237,7 +238,18 @@ func FirstEntryOfGroup(reg *registry.Registry, kind siteresolve.Kind, host strin
 }
 
 func keyOf(e registry.Entry) groupKey {
-	return groupKey{kind: kindOf(e), host: hostOf(e.URL)}
+	return groupKey{kind: kindOf(e), host: groupHost(e.URL)}
+}
+
+// groupHost is the host a group is keyed by. A token covers a site with
+// and without "www.", so both spellings are one group: one heal, one
+// probe, one domain question, and a move rewrites entries on either.
+func groupHost(raw string) string {
+	return trimWWW(hostOf(raw))
+}
+
+func trimWWW(host string) string {
+	return strings.TrimPrefix(strings.ToLower(host), "www.")
 }
 
 // kindOf is e's kind, with the empty kind spelled as the source.

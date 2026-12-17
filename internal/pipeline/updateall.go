@@ -101,7 +101,9 @@ func (o *UpdateAllOpts) logf(format string, args ...any) {
 // any entry runs, each (kind, host) group whose kind uses the cookie
 // gets a User-Agent repair and a probe of its first active entry, which
 // separates "token expired" from "host moved". A problem stops only its
-// group; only a missing encoder ends the whole run with an error.
+// group. The run ends early with an error only on a missing encoder or
+// a failure to save the registry (including after a domain-move
+// rewrite).
 func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 	var res UpdateAllResult
 	names := o.namesInRun(o.Registry.Names())

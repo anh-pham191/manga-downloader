@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -69,13 +70,19 @@ func TestFormatSummary_FinishedNotCountedAsFailure(t *testing.T) {
 }
 
 // hostErrFetcher fails every GET to a host in errByHost and answers the
-// rest with a plain source-site page.
-type hostErrFetcher struct{ errByHost map[string]error }
+// rest with body, or a plain source-site page when body is "".
+type hostErrFetcher struct {
+	errByHost map[string]error
+	body      string
+}
 
 func (f hostErrFetcher) Get(_ context.Context, req fetcher.Request) (*fetcher.Response, error) {
 	u, _ := url.Parse(req.URL)
 	if err := f.errByHost[u.Hostname()]; err != nil {
 		return nil, err
+	}
+	if f.body != "" {
+		return &fetcher.Response{Body: []byte(f.body)}, nil
 	}
 	return &fetcher.Response{Body: []byte(plainSourcePage)}, nil
 }
@@ -182,5 +189,102 @@ func TestStoppedHints(t *testing.T) {
 				t.Errorf("%s: hints missing %q:\n%s", tc.name, w, got)
 			}
 		}
+	}
+}
+
+// withStdin feeds input to os.Stdin for the rest of the test.
+func withStdin(t *testing.T, input string) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() { os.Stdin = orig; f.Close() })
+}
+
+// sourceRegistry saves a registry of source entries in a new root.
+func sourceRegistry(t *testing.T, urls map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	reg, _ := registry.Load(dir)
+	for n, u := range urls {
+		reg.Upsert(n, u)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// status.sh reads the last 3 lines of the log for "site returned 403",
+// so a token stop prints after every other stop, whatever the order the
+// groups stopped in.
+func TestUpdateAll_TokenStopsPrintLast(t *testing.T) {
+	dir := sourceRegistry(t, map[string]string{
+		"A": "https://a.example.com/truyen-tranh/a",
+		"B": "https://b.example.com/truyen-tranh/b",
+	})
+	useFetcher(t, hostErrFetcher{errByHost: map[string]error{
+		"a.example.com": fmt.Errorf("fetch: %w", fetcher.ErrCloudflareExpired),
+		"b.example.com": &net.DNSError{Err: "no such host", Name: "b.example.com"},
+	}})
+	withStdin(t, "\n")
+	var code int
+	out := captureOutput(t, func() { code = runUpdateAll([]string{"--out", dir}) })
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s", code, out)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if last := lines[len(lines)-1]; !strings.Contains(last, "a.example.com") || !strings.Contains(last, "site returned 403") {
+		t.Fatalf("last line must be the token stop, got %q\n%s", last, out)
+	}
+	moved, token := strings.Index(out, "b.example.com stopped"), strings.Index(out, "a.example.com stopped")
+	if moved < 0 || token < 0 || moved > token {
+		t.Fatalf("hints: the token stop must come after the domain-move stop:\n%s", out)
+	}
+	if !strings.Contains(out, "User-Agent heal is off") {
+		t.Fatalf("a fetcher that cannot heal its User-Agent must say so:\n%s", out)
+	}
+}
+
+const oneChapterSourcePage = `<!DOCTYPE html><html><body><div class="works-chapter-list">
+<div class="works-chapter-item"><div class="name-chap"><a href="https://new.example.com/truyen-tranh/a-chap-1">Chapter 1</a></div></div>
+</div></body></html>`
+
+// --domain answers the first unreachable group of the kind only; a later
+// unreachable group may be a different site, so it stops with the hint.
+func TestUpdateAll_DomainFlagMovesFirstUnreachableGroupOnly(t *testing.T) {
+	dir := sourceRegistry(t, map[string]string{
+		"A": "https://a.example.com/truyen-tranh/a",
+		"B": "https://b.example.com/truyen-tranh/b",
+	})
+	useFetcher(t, hostErrFetcher{errByHost: map[string]error{
+		"a.example.com": &net.DNSError{Err: "no such host", Name: "a.example.com"},
+		"b.example.com": &net.DNSError{Err: "no such host", Name: "b.example.com"},
+	}, body: oneChapterSourcePage})
+	var code int
+	out := captureOutput(t, func() {
+		code = runUpdateAll([]string{"--out", dir, "--kind", "source", "--domain", "new.example.com"})
+	})
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s", code, out)
+	}
+	reg, _ := registry.Load(dir)
+	if e, _ := reg.Get("A"); e.URL != "https://new.example.com/truyen-tranh/a" {
+		t.Fatalf("A = %s, want moved to the --domain host\n%s", e.URL, out)
+	}
+	if e, _ := reg.Get("B"); e.URL != "https://b.example.com/truyen-tranh/b" {
+		t.Fatalf("B = %s, want left on its old host", e.URL)
+	}
+	if !strings.Contains(out, "source on b.example.com stopped") || !strings.Contains(out, "re-run with --kind source --domain <newhost>") {
+		t.Fatalf("B must stop with the domain-move hint:\n%s", out)
 	}
 }
