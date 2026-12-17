@@ -21,8 +21,8 @@ var ErrToolsMissing = errors.New("poppler tools not found; install them with `br
 var toolNames = []string{"pdfinfo", "pdfimages", "pdftoppm", "pdftotext"}
 
 // fallbackDirs covers processes started with launchd's minimal PATH
-// (/usr/bin:/bin:/usr/sbin:/sbin), such as the MCP server under Claude
-// Desktop, where LookPath cannot see a Homebrew install.
+// (/usr/bin:/bin:/usr/sbin:/sbin), where LookPath cannot see a Homebrew
+// install.
 var fallbackDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
 var (

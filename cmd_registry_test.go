@@ -144,3 +144,29 @@ func TestFormatSummary_FinishedNotCountedAsFailure(t *testing.T) {
 		t.Fatalf("summary:\n%s", s)
 	}
 }
+
+func TestArchiveNames(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"Zeta.cbz", "Alpha.cbz", "notes.txt", ".registry.json"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "Folder.cbz"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := archiveNames(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "Alpha,Zeta" {
+		t.Fatalf("archiveNames = %q, want [Alpha Zeta]", got)
+	}
+}
+
+func TestArchiveNames_MissingRoot(t *testing.T) {
+	got, err := archiveNames(filepath.Join(t.TempDir(), "absent"))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("archiveNames = %q, %v; want none and no error", got, err)
+	}
+}

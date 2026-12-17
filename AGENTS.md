@@ -55,7 +55,7 @@ Read the folder's instructions file before editing there.
   `site.ErrEmptyChapter` when a chapter page is there but holds no
   pages yet. `pipeline.runTasks` logs it, writes no `.ok`, stages
   nothing and counts it in `Result.Empty`; it does not count towards
-  `Failed`, so the run (and `update-all`, and the MCP sync tools) still
+  `Failed`, so the run (and `update-all`) still
   succeed, and the next run retries it.
 - **Every page is stored as AVIF.** `pipeline.executeTask` fetches the
   chapter, gives up its fetch slot, then runs `pageformat.ConvertDir`
@@ -74,7 +74,7 @@ Read the folder's instructions file before editing there.
   through `fetcher.ForbiddenAsRefusal` / `fetcher.AsRefusal`: there a
   403 is `fetcher.ErrSiteRefused`, which never wraps the Cloudflare
   error. A refused image is a placeholder; the CLI prints "site
-  refused" and MCP returns `SITE_REFUSED`, never a cookie refresh.
+  refused", never a cookie refresh.
   `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
   `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
   A 403 before the kind is known (`siteresolve.Resolve` detecting a
@@ -105,7 +105,7 @@ Read the folder's instructions file before editing there.
   (form `search`, `type=0`). Used only by `discover`.
 - **`siteresolve.For`** — the one place a site adapter is built. The
   registry entry's optional `kind` picks it (empty = the original
-  source). `siteresolve.Resolve` is what the CLI and MCP sync paths
+  source). `siteresolve.Resolve` is what the CLI sync paths
   call: a registry entry with the same name and URL settles the kind,
   otherwise one GET of the manga page and `Detect`. The resolved kind
   is written back to the registry after the run.
@@ -164,7 +164,7 @@ names, because an archive restored from before AVIF still holds the PNG.
   re-scrapes and **replaces** comments on chapters that *already* have
   a comments page. Without it, `sync-comments` only backfills chapters
   that are *missing* comments. The flag is warned-and-ignored in
-  `resume`/`sync-manga`, and is intentionally not exposed over MCP.
+  `resume`/`sync-manga`.
   New chapters pulled by `sync-manga`/`resume` already get 5 pages with
   no flag, because `executeTask` scrapes comments for every task
   regardless of task kind, unless the site has none (`Opts.NoComments`).

@@ -22,8 +22,8 @@ const encoderName = "avifenc"
 var encoderArgs = []string{"--ignore-icc", "-q", "50", "-s", "6", "-j", "1"}
 
 // fallbackEncoderPaths covers processes started with launchd's minimal
-// PATH (/usr/bin:/bin:/usr/sbin:/sbin), such as the MCP server under
-// Claude Desktop, where LookPath cannot see a Homebrew install.
+// PATH (/usr/bin:/bin:/usr/sbin:/sbin), where LookPath cannot see a
+// Homebrew install.
 var fallbackEncoderPaths = []string{"/opt/homebrew/bin/avifenc", "/usr/local/bin/avifenc"}
 
 // ErrEncoderMissing means avifenc could not be found.

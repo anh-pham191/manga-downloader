@@ -10,12 +10,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/anhpham/downloader/internal/fetcher"
-	"github.com/anhpham/downloader/internal/mcp"
 	"github.com/anhpham/downloader/internal/pipeline"
 	"github.com/anhpham/downloader/internal/registry"
 	"github.com/anhpham/downloader/internal/siteresolve"
@@ -339,6 +339,27 @@ func runUpdateAll(args []string) int {
 	}
 }
 
+// archiveNames returns the name (file name without ".cbz") of every
+// archive directly under root, sorted. A missing root has no archives.
+func archiveNames(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, de := range entries {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".cbz") {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(de.Name(), ".cbz"))
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 func runDiscover(args []string) int {
 	fs := flag.NewFlagSet("discover", flag.ExitOnError)
 	out := fs.String("out", defaultOutDir(), "root directory for .cbz archives")
@@ -351,15 +372,15 @@ func runDiscover(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	all, err := mcp.ListManga(*out)
+	names, err := archiveNames(*out)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	var missing []string
-	for _, m := range all {
-		if _, ok := reg.Get(m.Name); !ok {
-			missing = append(missing, m.Name)
+	for _, name := range names {
+		if _, ok := reg.Get(name); !ok {
+			missing = append(missing, name)
 		}
 	}
 	if len(missing) == 0 {

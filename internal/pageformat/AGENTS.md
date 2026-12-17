@@ -31,8 +31,8 @@ when `avifenc` is missing. It imports nothing from `pipeline`,
   will not decode the file. `maxSide` (16384) keeps such pages, long
   comments pages included, in their original format. Every output is
   also checked for an `ispe` matching the source size, as a backstop.
-- `avifenc` is resolved to an absolute path, because launchd starts
-  the MCP server with a minimal PATH.
+- `avifenc` is resolved to an absolute path, because a process
+  started by launchd gets a minimal PATH.
 - When a source is already named `<stem>.avif` (or differs only in
   case on a case-insensitive volume), the rename replaces it; deleting
   the "source" afterwards would delete the new page.
