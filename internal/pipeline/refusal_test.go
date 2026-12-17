@@ -51,24 +51,24 @@ func (f *forbidOneFetcher) Post(context.Context, fetcher.Request, url.Values) (*
 	return &fetcher.Response{}, nil
 }
 
-func refusalOpts(t *testing.T, refusal bool, logs *bytes.Buffer) (Opts, []site.Chapter) {
+func refusalOpts(t *testing.T, policy siteresolve.ForbiddenPolicy, logs *bytes.Buffer) (Opts, []site.Chapter) {
 	chs := []site.Chapter{{Number: "1", URL: "https://example.com/manga/sample-manga/tap-1/"}}
 	return Opts{
 		Mode: SyncManga, MangaURL: "https://example.com/manga/sample-manga/", Root: t.TempDir(), Name: "m",
 		Concurrency: 1, Site: &threeImageSite{chs: chs},
-		Fetcher:            &forbidOneFetcher{image: testJPEG(t), forbid: "https://cdn.example.com/sample-manga/2.jpg"},
-		NoComments:         true,
-		ForbiddenIsRefusal: refusal,
-		Logger:             log.New(logs, "", 0),
+		Fetcher:    &forbidOneFetcher{image: testJPEG(t), forbid: "https://cdn.example.com/sample-manga/2.jpg"},
+		NoComments: true,
+		Forbidden:  policy,
+		Logger:     log.New(logs, "", 0),
 	}, chs
 }
 
 // On a site whose 403 is a refusal (not cookie expiry), one refused
 // image is an ordinary miss: a placeholder, and the chapter succeeds.
-func TestRunResult_RefusedImageIsPlaceholderWhenForbiddenIsRefusal(t *testing.T) {
+func TestRunResult_RefusedImageIsPlaceholderWhenForbiddenRefusal(t *testing.T) {
 	requireEncoder(t)
 	var logs bytes.Buffer
-	opts, chs := refusalOpts(t, true, &logs)
+	opts, chs := refusalOpts(t, siteresolve.ForbiddenRefusal, &logs)
 
 	res, err := RunResult(context.Background(), opts)
 	if err != nil {
@@ -97,7 +97,7 @@ func TestRunResult_RefusedImageIsPlaceholderWhenForbiddenIsRefusal(t *testing.T)
 func TestRunResult_ForbiddenImageFailsChapterOnSource(t *testing.T) {
 	requireEncoder(t)
 	var logs bytes.Buffer
-	opts, _ := refusalOpts(t, false, &logs)
+	opts, _ := refusalOpts(t, siteresolve.ForbiddenExpiry, &logs)
 
 	res, err := RunResult(context.Background(), opts)
 	if err == nil {
@@ -111,11 +111,11 @@ func TestRunResult_ForbiddenImageFailsChapterOnSource(t *testing.T) {
 	}
 }
 
-// A chapter list refused on a ForbiddenIsRefusal site reads as
+// A chapter list refused on a ForbiddenRefusal site reads as
 // ErrSiteRefused, never as cookie expiry.
 func TestRunResult_RefusedListIsSiteRefused(t *testing.T) {
 	var logs bytes.Buffer
-	opts, _ := refusalOpts(t, true, &logs)
+	opts, _ := refusalOpts(t, siteresolve.ForbiddenRefusal, &logs)
 	opts.Site = listErrSite{err: fetcher.ErrCloudflareExpired}
 	_, err := RunResult(context.Background(), opts)
 	if !errors.Is(err, fetcher.ErrSiteRefused) || errors.Is(err, fetcher.ErrCloudflareExpired) {
@@ -137,15 +137,15 @@ func (s listErrSite) Search(context.Context, string, string) ([]site.SearchHit, 
 	return nil, nil
 }
 
-// update-all hands each entry's ForbiddenIsRefusal to its run.
-func TestUpdateAll_PassesForbiddenIsRefusal(t *testing.T) {
+// update-all hands each entry's Forbidden policy to its run.
+func TestUpdateAll_PassesForbidden(t *testing.T) {
 	reg := mixedReg(t)
 	source := &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}
 	got := map[string]Opts{}
 	_, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg, Fetcher: nopFetcher{},
 		Resolve: byKind(source, func(e registry.Entry) (siteresolve.Adapter, error) {
-			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: siteresolve.Kind(e.Kind), ForbiddenIsRefusal: true}, nil
+			return siteresolve.Adapter{Site: &scriptedSite{}, Kind: siteresolve.Kind(e.Kind), Forbidden: siteresolve.ForbiddenRefusal}, nil
 		}),
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			got[o.Name] = o
@@ -155,10 +155,10 @@ func TestUpdateAll_PassesForbiddenIsRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got["0-other"].ForbiddenIsRefusal {
-		t.Error("other-kind entry ran without ForbiddenIsRefusal")
+	if got["0-other"].Forbidden != siteresolve.ForbiddenRefusal {
+		t.Error("other-kind entry ran without ForbiddenRefusal")
 	}
-	if got["A"].ForbiddenIsRefusal || got["B"].ForbiddenIsRefusal {
+	if got["A"].Forbidden != siteresolve.ForbiddenExpiry || got["B"].Forbidden != siteresolve.ForbiddenExpiry {
 		t.Error("source entries must keep a 403 as cookie expiry")
 	}
 }

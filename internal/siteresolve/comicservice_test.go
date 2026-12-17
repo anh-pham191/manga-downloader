@@ -25,10 +25,10 @@ func TestFor_ComicService(t *testing.T) {
 	if a.Kind != KindComicService || !a.NoComments || a.Preflight != nil {
 		t.Fatalf("adapter = %+v, want comicservice kind, no comments and no extra preflight", a)
 	}
-	// Its pages need the host's own cf_clearance, so a 403 there is the
-	// token expiring, as on the source.
-	if a.ForbiddenIsRefusal {
-		t.Fatal("a 403 on a comicservice page host is token expiry, not a refusal")
+	// Its pages need the host's own cf_clearance, so a 403 from the page
+	// host is the token expiring; its image CDN's 403 is a refusal.
+	if a.Forbidden != ForbiddenPageHost {
+		t.Fatalf("Forbidden = %v, want ForbiddenPageHost", a.Forbidden)
 	}
 	if Stored(KindComicService) != "comicservice" {
 		t.Fatalf("Stored(comicservice) = %q", Stored(KindComicService))

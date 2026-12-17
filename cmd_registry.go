@@ -277,7 +277,8 @@ func runUpdateAll(args []string) int {
 		first, _ := reg.Get(probe)
 		if healed, changed, herr := f.HealUserAgent(ctx, first.URL); herr != nil {
 			if errors.Is(herr, fetcher.ErrCloudflareExpired) {
-				fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath, "and re-run `update-all`")
+				fmt.Fprintln(os.Stderr, herr)
+				fmt.Fprintln(os.Stderr, forbiddenHint(herr, hostName(first.URL)))
 				return 1
 			}
 			// A transport failure here is handled by UpdateAll's preflight; only
@@ -326,7 +327,12 @@ func runUpdateAll(args []string) int {
 		}
 		return 0
 	case errors.Is(err, fetcher.ErrCloudflareExpired):
-		fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath, "and re-run `update-all`")
+		// Only a source entry's 403 stops the run (pipeline.abortsRun).
+		fmt.Fprintln(os.Stderr, err)
+		if probe, ok := pipeline.FirstSourceEntry(reg); ok {
+			e, _ := reg.Get(probe)
+			fmt.Fprintln(os.Stderr, forbiddenHint(err, hostName(e.URL)))
+		}
 		return 1
 	case errors.Is(err, pipeline.ErrDomainMoved):
 		fmt.Fprintln(os.Stderr, err)
@@ -414,7 +420,8 @@ func runDiscover(args []string) int {
 		hits, err := s.Search(ctx, *base, name)
 		if err != nil {
 			if errors.Is(err, fetcher.ErrCloudflareExpired) {
-				fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath)
+				fmt.Fprintln(os.Stderr, err)
+				fmt.Fprintln(os.Stderr, forbiddenHint(err, hostName(*base)))
 				return 1
 			}
 			fmt.Fprintf(os.Stderr, "%s: search failed: %v\n", name, err)

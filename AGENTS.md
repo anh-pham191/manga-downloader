@@ -67,15 +67,25 @@ Read the folder's instructions file before editing there.
   (`pageformat.ErrStemClash`) is logged and its scratch folder removed,
   so it is downloaded again (this run, if planned) and never blocks
   staging. Any other conversion error fails the run and deletes nothing.
-- **403 = Cloudflare expiry, unless the kind says otherwise.** The
-  fetcher surfaces every 403 as `fetcher.ErrCloudflareExpired`. Don't
-  retry it. A kind the cookie is not for (Madara) sets
-  `siteresolve.Adapter.ForbiddenIsRefusal` (carried in
-  `pipeline.Opts`) makes `RunResult` read the site and the fetcher
-  through `fetcher.ForbiddenAsRefusal` / `fetcher.AsRefusal`: there a
-  403 is `fetcher.ErrSiteRefused`, which never wraps the Cloudflare
-  error. A refused image is a placeholder; the CLI prints "site
-  refused", never a cookie refresh.
+- **What a 403 means is the kind's `siteresolve.ForbiddenPolicy`.**
+  The fetcher surfaces every 403 as `fetcher.ErrCloudflareExpired`;
+  don't retry it. `siteresolve.Adapter.Forbidden` (carried as
+  `pipeline.Opts.Forbidden`) decides which 403s `RunResult` turns into
+  `fetcher.ErrSiteRefused` (never wraps the Cloudflare error; a refused
+  image is a placeholder, and the CLI prints "site refused"):
+  `ForbiddenExpiry` (zero value, the source) none, so a 403 from its
+  separate image host still aborts the chapter; `ForbiddenPageHost`
+  (comicservice) those whose request's registrable domain differs from
+  the title page's (`fetcher.ForbiddenOffHost`, its image CDN);
+  `ForbiddenRefusal` (Madara) all. Only the run's own reads are wrapped:
+  the preflight and the User-Agent heal read through the raw fetcher.
+  Each Cloudflare site has its own `cf_clearance`, set per registrable
+  domain with `downloader set-token`; token expiry prints
+  `forbiddenHint`'s `<host>: token expired or missing — run "downloader
+  set-token <host> <value>"`. The cookie file keeps one `user_agent`:
+  every token is pasted from the owner's one browser. Writers
+  (`SetClearance`, `SaveUserAgent`) lock `cookies.json.lock`, re-read,
+  and replace the file by rename.
   `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
   `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
   A 403 before the kind is known (the User-Agent heal or
@@ -90,9 +100,11 @@ Read the folder's instructions file before editing there.
   `Registry.Save` re-reads the file under its lock and replays only this
   process's own changes, so a long `update-all` cannot drop an entry or
   kind another process wrote meanwhile.
-- **Domain-moved vs token-expired is decided by `fetcher.Classify`.**
-  403 → Cloudflare, always. DNS/connect/TLS → host unreachable. Only the
-  latter may prompt for a new domain. Don't merge these paths.
+- **Domain-moved vs token-expired is decided by `fetcher.Classify`**
+  on raw-fetcher reads (the preflight). There a 403 → Cloudflare
+  (that host's token), always, whatever the kind's policy; DNS/connect/
+  TLS → host unreachable. Only the latter may prompt for a new domain.
+  Don't merge these paths.
 
 ## Architecture seams
 

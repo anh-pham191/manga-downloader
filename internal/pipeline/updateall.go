@@ -106,17 +106,17 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 			continue
 		}
 		r, err := runner(ctx, Opts{
-			Mode:               Resume,
-			MangaURL:           e.URL,
-			Root:               o.Root,
-			Name:               name,
-			Concurrency:        o.Concurrency,
-			Site:               adapter.Site,
-			Fetcher:            o.Fetcher,
-			Logger:             o.Logger,
-			NoComments:         adapter.NoComments,
-			Preflight:          adapter.Preflight,
-			ForbiddenIsRefusal: adapter.ForbiddenIsRefusal,
+			Mode:        Resume,
+			MangaURL:    e.URL,
+			Root:        o.Root,
+			Name:        name,
+			Concurrency: o.Concurrency,
+			Site:        adapter.Site,
+			Fetcher:     o.Fetcher,
+			Logger:      o.Logger,
+			NoComments:  adapter.NoComments,
+			Preflight:   adapter.Preflight,
+			Forbidden:   adapter.Forbidden,
 		})
 		out.NewChapters = r.NewChapters
 		out.MissingImages = r.MissingImages

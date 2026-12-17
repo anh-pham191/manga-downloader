@@ -71,7 +71,7 @@ func TestResolveAdapter_403BeforeKindNamesHost(t *testing.T) {
 		}
 	})
 
-	t.Run("a registered source title keeps the cookie-file hint", func(t *testing.T) {
+	t.Run("a registered source title gets its host's token hint", func(t *testing.T) {
 		reg, err := registry.Load(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -83,8 +83,9 @@ func TestResolveAdapter_403BeforeKindNamesHost(t *testing.T) {
 		if ok {
 			t.Fatal("want a failure")
 		}
-		if !strings.Contains(w.String(), "refresh cf_clearance in /tmp/cookies.json") || strings.Contains(w.String(), "set-token") {
-			t.Errorf("output = %q, want the source's cookie-file hint", w.String())
+		want := `example.com: token expired or missing — run "downloader set-token example.com <value>"`
+		if !strings.Contains(w.String(), want) || strings.Contains(w.String(), "--kind") {
+			t.Errorf("output = %q, want the known title's token hint", w.String())
 		}
 	})
 

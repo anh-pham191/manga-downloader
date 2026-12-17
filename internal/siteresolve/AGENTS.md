@@ -12,10 +12,9 @@ Callers never construct a site adapter themselves; they call
   so old registry entries need no migration.
 - An unknown kind is an error. Never fall back to another kind's parser.
 - Adapter fields are zero-value safe: the zero value means today's
-  source behaviour (comments on, no extra preflight, a 403 is cookie
-  expiry). Madara sets `ForbiddenIsRefusal`: the cookie is not for it.
-  Comicservice leaves it unset: its pages need their host's own
-  `cf_clearance`, so a 403 there is that token expiring.
+  source behaviour (comments on, no extra preflight, `ForbiddenExpiry`).
+  Madara sets `ForbiddenRefusal`; comicservice sets `ForbiddenPageHost`.
+  What each policy means lives in the root `AGENTS.md`.
 - `Resolve` trusts the registry (`Known`) only when the entry's URL
   equals the one given; otherwise it fetches the page once and runs
   `Detect`. A failed fetch is an error, never a guess.

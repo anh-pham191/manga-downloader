@@ -268,11 +268,11 @@ you see this on stderr:
 
 ```
 chap N: list images: fetch chapter page: site returned 403 (Cloudflare token expired or missing)
-→ refresh cf_clearance in /…/cookies.json and re-run with --resume
+example.com: token expired or missing — run "downloader set-token example.com <value>"
 ```
 
-…just refresh `cf_clearance` from the same browser tab, save the
-file, and re-run with `--resume`. Already-downloaded chapters are
+…just copy a fresh `cf_clearance` from the same browser tab, run
+`downloader set-token <host> <value>`, and re-run with `--resume`. Already-downloaded chapters are
 skipped instantly.
 
 If a fresh cookie is *also* rejected, the source site may have

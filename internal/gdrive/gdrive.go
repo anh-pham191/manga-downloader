@@ -116,8 +116,9 @@ func Download(ctx context.Context, f fetcher.Fetcher, file File) ([]byte, error)
 }
 
 // get performs one GET. The fetcher reports every 403 as a Cloudflare
-// expiry, or as fetcher.ErrSiteRefused when the run reads through
-// fetcher.ForbiddenAsRefusal; from Drive either is a refusal, so the
+// expiry, or as fetcher.ErrSiteRefused when the run's policy reads it
+// as a refusal (fetcher.ForbiddenAsRefusal, fetcher.ForbiddenOffHost);
+// from Drive either is a refusal, so the
 // error is replaced, not wrapped, and callers never read it as token
 // expiry.
 func get(ctx context.Context, f fetcher.Fetcher, id, u string) ([]byte, error) {
