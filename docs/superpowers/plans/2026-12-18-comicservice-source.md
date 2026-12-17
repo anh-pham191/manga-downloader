@@ -225,7 +225,7 @@ Modify `internal/fetcher` only if B1 found that a header must differ from the fe
 
 ### Task B6: Docs, owner script, live check, registry (orchestrator)
 
-- [ ] **Step 1:** Update the README (site kinds, `set-token`, `update-all --kind`) and the root `AGENTS.md` (settled rules for 403 per host, one User-Agent, and the index).
+- [x] **Step 1:** Update the README (site kinds, `set-token`, `update-all --kind`) and the root `AGENTS.md` (settled rules for 403 per host, one User-Agent, and the index).
 - [ ] **Step 2:** Update the owner's own script `~/.local/bin/manga-update`, which is outside the repo, so it takes a site argument that the script maps to a kind, plus an optional new host.
   - The order is: build, then `set-token`, then run. The old binary has no `set-token`.
   - It prompts for that site's token and calls `bin/downloader set-token --kind <kind>`. With a new host it calls `set-token <newhost>` and then `update-all --kind <kind> --domain <newhost>`, because the registry still holds the dead host. The jq replacement goes.
@@ -239,3 +239,10 @@ Modify `internal/fetcher` only if B1 found that a header must differ from the fe
   - Also fetch one decimal chapter (a `.1` extra) on a title that has one, with `--from`/`--to` around it, to prove a decimal chapter URL resolves. `chapters-decimal.json` was re-serialised, so it does not show how the site writes decimals.
 - [ ] **Step 4:** In the real registry, register the owner's already downloaded comicservice title with `register --kind comicservice "<title>" <url>`, then `finish "<title>"`. Check it with `downloader list`.
 - [ ] **Step 5:** Delete the throwaway root and the capture files. Push PR B and open it, without merging.
+
+## Follow-ups
+
+- Replace the real hostnames and titles still in `internal/comments/scraper_test.go` and its `testdata/`, `internal/fetcher/classify_test.go`, `internal/site/source/search_test.go`, and the titles in the `TestFormatSummary` tests, with `example.com` and "Sample Manga".
+- Add a comment reader for comicservice only if the site's comments come back (it sets `NoComments: true` today).
+- `internal/pageformat/AGENTS.md` is 45 lines, over the 20–40 line folder budget; `internal/site/madara/AGENTS.md` is 38 lines, within it.
+- README and root `AGENTS.md` still describe `package-cbz.sh` as the packaging step and say there is no CBZ during download, though runs write the `.cbz` directly.

@@ -6,8 +6,11 @@ what is non-obvious from reading the code.
 
 ## What this is
 
-A single-binary Go CLI that mirrors a manga from a Cloudflare-
-protected source site to local disk. See [`README.md`](./README.md)
+A single-binary Go CLI that mirrors a manga from a manga site to local
+disk. Three kinds of site: the original source (`internal/site/source/`,
+empty kind), Madara theme sites (`madara`) and "ComicService.asmx"
+platform sites (`comicservice`); the source and comicservice sites are
+behind Cloudflare. See [`README.md`](./README.md)
 for end-user docs and [`PLAN.md`](./PLAN.md) for the design +
 acceptance criteria the v1 implementation was built against.
 
@@ -104,11 +107,14 @@ Read the folder's instructions file before editing there.
   may run at once. Before any entry runs, each group whose kind uses the
   cookie (`Forbidden != ForbiddenRefusal`; Madara never) gets one
   User-Agent heal and one probe of its first active entry
-  (`FirstEntryOfGroup`). A 403, a heal error, or an unanswered domain
-  move stops only that group (`StoppedGroup`), as do a 403 mid-run on a
-  cookie kind (`stopsGroup`) and missing tools (every host of the
-  kind); the CLI prints a hint per stopped group and exits 1. Only a
-  missing encoder ends the whole run. The first group to verify a
+  (`FirstEntryOfGroup`). A group's host drops a leading "www." (one
+  token covers both spellings). A 403, a heal error, or an unanswered
+  domain move stops only that group (`StoppedGroup`), as do a 403
+  mid-run on a cookie kind (`stopsGroup`) and missing tools (every host
+  of the kind); the CLI prints a hint per stopped group, token stops
+  last (`status.sh` reads the last 3 lines for "site returned 403"),
+  and exits 1. Only a missing encoder or a failed registry save ends
+  the whole run with an error. The first group to verify a
   User-Agent settles it for the run: a later group whose token needs
   another stops with "tokens from different Chrome versions — run with
   --kind", and the settled one is put back.
@@ -158,6 +164,10 @@ inside `internal/site/<platform>/`, plus its case in
 `fetcher`.
 
 ## Comments
+
+Only the original source has comments this tool reads; Madara and
+comicservice adapters set `NoComments`, so their chapters get no
+comments page and `sync-comments` does nothing for them.
 
 Each chapter's reader comments are scraped and rendered into a single
 comments page inside the chapter folder (the `zzz-` prefix sorts it
@@ -274,7 +284,9 @@ The script lives in this repo at `package-cbz.sh`.
 
 Sites rebrand (a new TLD or a new domain) now and then. An unreachable
 host (DNS, connect, TLS) makes `update-all` ask for that group's new
-host, or take it from `--domain` (which needs exactly one `--kind`).
+host, or take it from `--domain` (which needs exactly one `--kind`, and
+answers only the first unreachable group of it; any later one stops
+with the domain-move hint).
 The candidate is probed first: if it answers, the entries of that kind
 on the old host are rewritten; if it answers 403, nothing is rewritten
 and the run says to `downloader set-token <newhost> <value>` and re-run
@@ -285,11 +297,9 @@ the old host until rewritten with `sed`.
 
 ## Known limitations
 
-- Two kinds of site: the original source (`internal/site/source/`)
-  and Madara theme sites (`internal/site/madara/`). `discover` searches
-  only the original source. `register` detects the kind with one GET
-  of a new or changed URL (which needs the cookie file); `--kind` skips
-  the request.
+- `discover` searches only the original source. `register` detects
+  the kind with one GET of a new or changed URL (which needs the cookie
+  file); `--kind` skips the request.
 - The cookie file is required even when only Madara sites are
   registered.
 - Drive PDFs are held in memory and share the fetcher's 90 s
@@ -297,8 +307,8 @@ the old host until rewritten with `sed`.
   attempt (follow-up: stream to disk with a longer timeout).
 - Comments are capped at 5 top-level pages per chapter (replies to
   those comments are included; see [Comments](#comments)).
-- Cookie expires mid-run on very long mangas; the user has to
-  refresh and re-invoke with `--resume`. There is no automated
+- Cookie expires mid-run on very long mangas; the user has to run
+  `set-token` with a fresh value and re-invoke with `--resume`. There is no automated
   refresh path because re-solving Turnstile requires a human.
 - No CBZ packaging *during* download (use `package-cbz.sh`
   afterwards). No `ComicInfo.xml`. No watch mode.

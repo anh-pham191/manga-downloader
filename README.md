@@ -1,9 +1,10 @@
 # downloader
 
-A small Go CLI that mirrors a manga from a Cloudflare-protected
-source site to local disk for offline reading. Each manga becomes one
-`<Manga Name>.cbz` archive holding a folder per chapter of zero-padded
-AVIF pages, with the chapter's reader comments as its last page.
+A small Go CLI that mirrors a manga from a manga site (three kinds are
+supported, most behind Cloudflare) to local disk for offline reading.
+Each manga becomes one `<Manga Name>.cbz` archive holding a folder per
+chapter of zero-padded AVIF pages, with the chapter's reader comments
+as its last page on the one kind of site whose comments it reads.
 Re-runs read the archive to see which chapters it already holds and
 fetch only the rest.
 
@@ -22,8 +23,8 @@ fetch only the rest.
 
 ## Why it works the way it does
 
-The source site sits behind Cloudflare's "Verify you are human"
-challenge. Programmatic browsers can't reliably solve it — the
+The original source site, like the comicservice sites, sits behind
+Cloudflare's "Verify you are human" challenge. Programmatic browsers can't reliably solve it — the
 challenge fingerprints automation in subtle ways that strip every
 chromedp/Selenium trick we tried.
 
@@ -31,8 +32,9 @@ Rather than fight that, the tool takes the obvious shortcut: **you
 solve the challenge once, in your real browser**, copy the
 `cf_clearance` cookie and your User-Agent into a JSON file, and the
 downloader hands them to a normal `net/http` client for everything
-that follows. The cookie typically lasts a few hours; when it
-expires, you refresh it and re-run with `--resume`.
+that follows. Each Cloudflare site has its own `cf_clearance`. The
+cookie typically lasts a few hours; when it expires, you set a fresh
+one with `downloader set-token` and re-run with `--resume`.
 
 This is dramatically simpler than headless-browser approaches and is
 the only path that survived contact with Cloudflare in practice.
@@ -41,12 +43,20 @@ the only path that survived contact with Cloudflare in practice.
 
 ## Supported sites
 
-Two kinds of site are supported. The kind is detected from the manga
+Three kinds of site are supported. The kind is detected from the manga
 page the first time you sync a URL, and stored in the registry entry
 (`"kind"`), so later runs never fetch the page just to tell.
 
-- **The original source site**: page images, reader comments, and the
-  Cloudflare cookie described above.
+- **The original source site** (`source`, stored as an empty kind):
+  page images, reader comments, and the Cloudflare cookie described
+  above.
+- **Sites on the "ComicService.asmx" comic platform**
+  (`"kind": "comicservice"`): page images listed by the platform's
+  chapter service. Every page needs that site's own `cf_clearance`.
+  Images come from a separate image host; a 403 from it becomes a
+  placeholder page, not a token error. These sites have no comments
+  page this tool reads, so their chapters have no `zzz-comments` page
+  and `sync-comments` does nothing.
 - **Sites on the WordPress "Madara" manga theme** (`"kind": "madara"`).
   A chapter is either the theme's page images or a Google Drive PDF,
   which is usually a whole volume. Volume N is stored as
@@ -63,6 +73,11 @@ retried on the next run. It is never reported as a Cloudflare expiry.
 The cookie file is still required for every run, even when only
 Madara sites are registered; their requests simply carry no matching
 cookie.
+
+Tokens are per site: the cookie file holds one `cf_clearance` per
+registrable domain (`www.example.com` and `example.com` share one) and
+a single `user_agent`. Copy every token from the same browser, so they
+all match that one User-Agent.
 
 ---
 
@@ -123,6 +138,19 @@ The output is a single ~10 MB static binary at `bin/downloader`.
 
 If the file is missing the binary prints these instructions and
 exits with code 2.
+
+Once the file exists, add or replace a site's token with `set-token`
+instead of editing the JSON:
+
+```sh
+bin/downloader set-token example.com "<cf_clearance value>"   # by host
+bin/downloader set-token --kind comicservice "<value>"        # host taken from the registry
+bin/downloader set-token example.com -- "-value-with-dash"   # "--" before a value starting with "-"
+```
+
+`--kind` works when that kind's registry entries are all on one site.
+The token is stored for the host's registrable domain, replacing any
+older token for it or its subdomains, and is never printed.
 
 ---
 
@@ -186,6 +214,7 @@ The downloader remembers where each archive came from in
     downloader list                  # what is registered, and when it last synced
     downloader update-all            # resume every registered manga (new chapters only)
     downloader update-all --kind comicservice   # …only one kind of site (comma-separate several)
+    downloader set-token HOST VALUE  # store a fresh cf_clearance for one site
     downloader register "Name" URL   # add or fix one entry by hand (kind of site detected from the page)
     downloader register --kind madara "Name" URL   # …or set the kind yourself, with no request
     downloader discover              # for archives with no entry: search the site and print candidate URLs
@@ -193,19 +222,25 @@ The downloader remembers where each archive came from in
     downloader unfinish "Name"       # series resumed: poll it again
 
 `update-all` works one site at a time: entries of one kind on one host
-form a group. Before downloading, each group on a Cloudflare site gets
+form a group (a host with and without `www.` is one group). Before downloading, each group on a Cloudflare site gets
 its User-Agent checked and its first entry probed. A problem stops only
 that group, the run prints what to do for each stopped group (for an
 expired token, the `downloader set-token <host> <value>` to run), and
-the exit code is 1. Runs limited to different kinds (`--kind source`
-and `--kind comicservice`) can run at the same time.
+the exit code is 1. Token stops are printed last, so the last lines of
+a log name the 403. If two sites' tokens came from different browser
+versions, the second stops with "tokens from different Chrome versions
+— run with --kind"; update each kind in its own run. Runs limited to
+different kinds (`--kind source` and `--kind comicservice`) can run at
+the same time.
 
 If a site changes domain, `update-all` detects that the old host is
 unreachable (DNS / connection / TLS failure, **not** a Cloudflare 403)
 and asks for the new host, then rewrites the entries of that kind on
 that host only. Non-interactive: `downloader update-all --kind source
---domain newhost.com`. `--domain` now needs exactly one `--kind`; a bare
-`update-all --domain newhost.com` is refused. If the new host answers
+--domain newhost.com`. `--domain` needs exactly one `--kind`; a bare
+`update-all --domain newhost.com` is refused. It answers only the first
+unreachable host of that kind; any other unreachable host of the kind
+stops with the hint to re-run with its own `--domain`. If the new host answers
 403, nothing is rewritten: set its token with `set-token`, then re-run
 with the same `--kind` and `--domain`.
 
@@ -249,9 +284,10 @@ Exit codes:
 - **`.done` sentinel**: only written after every image in a chapter
   is on disk. `--resume` looks for this file, not for image counts.
 - **Retries**: each request retries 3× with exponential backoff on
-  429, 5xx, and dial errors. 403 is not retried: on the source site it
-  is Cloudflare expiry, surfaced immediately; on a Madara site it is
-  that site's refusal.
+  429, 5xx, and dial errors. 403 is not retried: on the source site,
+  and on a comicservice site's own pages, it is Cloudflare expiry,
+  surfaced immediately; from a comicservice image host or a Madara
+  site it is that site's refusal.
 - **Politeness**: 200–500 ms jitter between successful requests.
 - **AVIF pages**: every page is converted to AVIF (`avifenc -q 50
   -s 6`) before the chapter is staged, whatever format the source
@@ -261,8 +297,9 @@ Exit codes:
   and so does a very large page (over 16384 px on a side, such as a
   long comments page).
   A chapter in which no image is readable fails and is retried.
-- **Comments**: each chapter's top-level comments are scraped (up to 5
-  pages, stopping early on the first empty page), with their replies,
+- **Comments** (original source only): each chapter's top-level
+  comments are scraped (up to 5 pages, stopping early on the first
+  empty page), with their replies,
   and rendered into a `zzz-comments.avif` page inside the chapter
   folder. New chapters get comments automatically; to refresh comments
   on chapters already in the archive, use
@@ -337,7 +374,8 @@ downloader/
     ├── site/
     │   ├── site.go                 # Site interface
     │   ├── source/                 # selectors for the original source site
-    │   └── madara/                 # Madara theme sites
+    │   ├── madara/                 # Madara theme sites
+    │   └── comicservice/           # "ComicService.asmx" platform sites
     ├── gdrive/                     # shared Google Drive file download
     ├── pdfpages/                   # PDF → page images (poppler)
     ├── pageformat/                 # pages → AVIF
@@ -368,8 +406,9 @@ those tests fail red — update the selectors in
 
 ## Limitations / non-goals
 
-- **Two kinds of site**: the original source and Madara theme sites.
-  `discover` (title search) works only on the original source.
+- **Three kinds of site**: the original source, Madara theme sites
+  and comicservice sites. `discover` (title search) works only on the
+  original source, and only the original source has comments pages.
 - **Drive downloads are held in memory** and share the fetcher's
   90-second per-attempt timeout, so a very large volume on a slow
   link can fail every attempt.
