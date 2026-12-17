@@ -22,8 +22,8 @@ caller fail fast with `ErrToolsMissing`. It does no AVIF conversion
   failure. All tool output goes to a private temp dir, so side files
   (`.params`, `.jb2g`, `.tif`, mask PNGs) are never counted as pages.
 - **Tools are resolved to absolute paths** (PATH, then
-  `/opt/homebrew/bin`, `/usr/local/bin`) and cached, because launchd
-  starts the MCP server with a minimal PATH.
+  `/opt/homebrew/bin`, `/usr/local/bin`) and cached, because a process
+  started by launchd gets a minimal PATH.
 - Output files are matched by the page number in their names, never by
   position or digit width.
 

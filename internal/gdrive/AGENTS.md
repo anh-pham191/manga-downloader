@@ -12,8 +12,8 @@ know about chapters, PDFs' contents or where the bytes are written.
   run reads through `fetcher.ForbiddenAsRefusal`); `Download`
   **replaces** either with `ErrDriveRefused` and never wraps it, so
   `errors.Is(err, fetcher.ErrCloudflareExpired)` is false. Otherwise
-  `FetchChapterImages`, `UpdateAll` and the MCP error mapping would
-  abort the run as token expiry.
+  `FetchChapterImages` and `UpdateAll` would abort the run as token
+  expiry.
 - Every non-PDF answer is `ErrDriveRefused` (a failure of that one
   file, retried next run). Other fetch errors, such as a cancelled
   context, keep their chain and are not refusals.
