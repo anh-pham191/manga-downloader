@@ -212,7 +212,7 @@ func formatSummary(res pipeline.UpdateAllResult) string {
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tNEW\tMISSING IMG\tSTATUS")
-	total, failed, missing, finished := 0, 0, 0, 0
+	total, failed, missing, empty, finished := 0, 0, 0, 0, 0
 	for _, o := range res.Outcomes {
 		detail := o.Status
 		if o.Err != nil && o.Status != "ok" {
@@ -221,6 +221,7 @@ func formatSummary(res pipeline.UpdateAllResult) string {
 		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\n", o.Name, o.NewChapters, o.MissingImages, detail)
 		total += o.NewChapters
 		missing += o.MissingImages
+		empty += o.Empty
 		switch o.Status {
 		case "failed", "no-archive":
 			failed++
@@ -232,7 +233,7 @@ func formatSummary(res pipeline.UpdateAllResult) string {
 	if res.DomainMoved {
 		fmt.Fprintf(&b, "\nregistry host rewritten to %s\n", res.NewHost)
 	}
-	fmt.Fprintf(&b, "\nmanga: %d  new chapters: %d  missing images: %d  finished: %d  failed: %d\n", len(res.Outcomes), total, missing, finished, failed)
+	fmt.Fprintf(&b, "\nmanga: %d  new chapters: %d  missing images: %d  empty chapters: %d  finished: %d  failed: %d\n", len(res.Outcomes), total, missing, empty, finished, failed)
 	return b.String()
 }
 

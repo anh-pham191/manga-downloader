@@ -53,6 +53,7 @@ type Result struct {
 	NewChapters   int // Kind==Both tasks that succeeded
 	Failed        int
 	MissingImages int // images replaced by placeholder pages across all new chapters
+	Empty         int // chapters the site lists with no pages yet; skipped, not failed
 }
 
 // Run executes one mode end-to-end.
@@ -156,13 +157,15 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 		return res, err
 	}
 
-	failed, missing, converted := runTasks(ctx, tasks, scratchRoot, opts)
-	res.MissingImages = missing
+	ran := runTasks(ctx, tasks, scratchRoot, opts)
+	failed := ran.failures
+	res.MissingImages = ran.missing
+	res.Empty = len(ran.empty)
 	// StageAndRename takes every .ok chapter in scratch, including any an
 	// older binary finished but never staged, so convert those here too.
 	// Chapters runTasks has just converted are skipped: converting them
 	// again would retry, and log twice, any page the encoder rejected.
-	leftover, err := convertMarked(ctx, scratchRoot, converted, opts)
+	leftover, err := convertMarked(ctx, scratchRoot, ran.converted, opts)
 	if err != nil {
 		return Result{}, fmt.Errorf("convert: %w", err)
 	}
@@ -174,12 +177,15 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 		}
 	}
 	res.Failed = len(failed)
-	failedSet := map[string]bool{}
+	notNew := map[string]bool{}
 	for _, f := range failed {
-		failedSet[f.Folder] = true
+		notNew[f.Folder] = true
+	}
+	for _, folder := range ran.empty {
+		notNew[folder] = true
 	}
 	for _, t := range tasks {
-		if t.Kind == Both && !failedSet[t.Folder] {
+		if t.Kind == Both && !notNew[t.Folder] {
 			res.NewChapters++
 		}
 	}
@@ -209,18 +215,28 @@ type TaskFailure struct {
 	Err    error
 }
 
-// runTasks dispatches every task to a bounded worker pool and
-// returns the list of failures (empty on full success). Individual
-// task errors are NEVER fatal — partial progress is preserved via
-// `.ok` markers and the caller decides whether to stage what's done.
+// taskReport is what runTasks did across every task.
+type taskReport struct {
+	failures []TaskFailure
+	// empty holds the folders of chapters the site has no pages for
+	// yet. They are skipped, not failed: no .ok, nothing staged.
+	empty   []string
+	missing int
+	// converted holds the folders that finished, and were converted, here.
+	converted map[string]bool
+}
+
+// runTasks dispatches every task to a bounded worker pool and reports
+// the failures (none on full success) and skipped empty chapters.
+// Individual task errors are NEVER fatal — partial progress is
+// preserved via `.ok` markers and the caller decides whether to stage
+// what's done.
 //
 // opts.Concurrency bounds fetching only. A chapter gives up its fetch
 // slot before its pages are encoded, so the next chapter downloads
 // while this one encodes (pageformat bounds encoding process-wide).
 // That keeps update-all inside one Cloudflare token's lifetime.
-//
-// converted holds the folders that finished, and were converted, here.
-func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) (failures []TaskFailure, missing int, converted map[string]bool) {
+func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) taskReport {
 	concurrency := opts.Concurrency
 	if concurrency < 1 {
 		concurrency = 1
@@ -228,7 +244,7 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	converted = map[string]bool{}
+	rep := taskReport{converted: map[string]bool{}}
 
 	for _, t := range tasks {
 		t := t
@@ -244,17 +260,23 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 			defer release()
 			n, err := executeTask(ctx, t, scratchRoot, opts, release)
 			mu.Lock()
-			missing += n
-			if err != nil {
-				failures = append(failures, TaskFailure{Folder: t.Folder, Err: err})
-			} else {
-				converted[t.Folder] = true
+			defer mu.Unlock()
+			rep.missing += n
+			switch {
+			case errors.Is(err, site.ErrEmptyChapter):
+				rep.empty = append(rep.empty, t.Folder)
+				if opts.Logger != nil {
+					opts.Logger.Printf("warning: %s has no content on the site yet; skipped", t.Folder)
+				}
+			case err != nil:
+				rep.failures = append(rep.failures, TaskFailure{Folder: t.Folder, Err: err})
+			default:
+				rep.converted[t.Folder] = true
 			}
-			mu.Unlock()
 		}()
 	}
 	wg.Wait()
-	return failures, missing, converted
+	return rep
 }
 
 // executeTask downloads one chapter into the scratch dir and converts
@@ -264,7 +286,9 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 // not be encoded (the chapter still counts as complete), alongside any
 // fatal error. When every image page is a notice the chapter page itself
 // is broken (a CDN answering every image with HTML, say), so the task
-// fails without .ok and the next run retries it.
+// fails without .ok and the next run retries it. A chapter the site has
+// no pages for yet returns an error wrapping site.ErrEmptyChapter and
+// leaves no folder behind, so nothing is staged for it.
 func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fetchDone func()) (int, error) {
 	chDir := filepath.Join(scratchRoot, t.Folder)
 	if err := os.RemoveAll(chDir); err != nil {
@@ -281,6 +305,11 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fet
 	if t.Kind == Both {
 		ch := site.Chapter{Number: t.Number, URL: t.URL}
 		miss, err := downloader.FetchChapterImages(ctx, opts.Site, ch, chDir, opts.Fetcher)
+		if errors.Is(err, site.ErrEmptyChapter) {
+			if rerr := os.RemoveAll(chDir); rerr != nil {
+				return 0, rerr
+			}
+		}
 		if err != nil {
 			return 0, fmt.Errorf("fetch images %s: %w", t.Folder, err)
 		}

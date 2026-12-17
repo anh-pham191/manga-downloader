@@ -2,8 +2,15 @@ package site
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
+
+// ErrEmptyChapter is returned by ChapterImages when the chapter page is
+// published and readable but holds no pages yet (a placeholder line of
+// text, say). Callers skip the chapter rather than fail it, and try it
+// again on a later run.
+var ErrEmptyChapter = errors.New("chapter has no content yet")
 
 // Chapter is one published chapter of a manga.
 type Chapter struct {
