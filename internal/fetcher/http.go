@@ -72,9 +72,9 @@ func New(cf *CookieFile, opts Options) (*HTTPFetcher, error) {
 }
 
 // ErrCloudflareExpired is surfaced when a request comes back with a
-// 403 that smells like Cloudflare; the user needs to refresh
-// cf_clearance.
-var ErrCloudflareExpired = errors.New("cloudflare cookie likely expired — refresh cf_clearance and re-run with --resume")
+// 403 that smells like Cloudflare. It names no fix: the caller knows
+// which site, and so which token, the request was for.
+var ErrCloudflareExpired = errors.New("site returned 403 (Cloudflare token expired or missing)")
 
 // Get implements Fetcher with retries on 429/5xx, dial errors, and
 // per-attempt timeouts. Successful 200 responses include a small

@@ -267,7 +267,7 @@ For long mangas the cookie may expire before the run finishes. If
 you see this on stderr:
 
 ```
-chap N: list images: fetch chapter page: cloudflare cookie likely expired
+chap N: list images: fetch chapter page: site returned 403 (Cloudflare token expired or missing)
 → refresh cf_clearance in /…/cookies.json and re-run with --resume
 ```
 

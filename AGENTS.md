@@ -67,9 +67,9 @@ Read the folder's instructions file before editing there.
   (`pageformat.ErrStemClash`) is logged and its scratch folder removed,
   so it is downloaded again (this run, if planned) and never blocks
   staging. Any other conversion error fails the run and deletes nothing.
-- **403 = Cloudflare expiry, on the source site only.** The fetcher
-  surfaces every 403 as `fetcher.ErrCloudflareExpired`. Don't retry it.
-  The cookie is for the original source site only, so an adapter with
+- **403 = Cloudflare expiry, unless the kind says otherwise.** The
+  fetcher surfaces every 403 as `fetcher.ErrCloudflareExpired`. Don't
+  retry it. A kind the cookie is not for (Madara) sets
   `siteresolve.Adapter.ForbiddenIsRefusal` (carried in
   `pipeline.Opts`) makes `RunResult` read the site and the fetcher
   through `fetcher.ForbiddenAsRefusal` / `fetcher.AsRefusal`: there a
@@ -78,8 +78,12 @@ Read the folder's instructions file before editing there.
   refused", never a cookie refresh.
   `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
   `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
-  A 403 before the kind is known (`siteresolve.Resolve` detecting a
-  new URL) is read as the source's, like any unrecognised page.
+  A 403 before the kind is known (the User-Agent heal or
+  `siteresolve.Resolve` on a URL the registry does not hold) goes
+  through `siteresolve.ForbiddenBeforeKind`: it names the host and says
+  to set that host's token or register with `--kind`, and still wraps
+  `ErrCloudflareExpired`. The heal stays before `Resolve`, so a Chrome
+  update is still repaired silently; `register` has no heal.
 - **Registry is the source of truth for manga URLs.** `<root>/.registry.json`
   (`internal/registry`). `update-all` never scans archives for URLs;
   an archive without an entry is invisible to it until `register`ed.

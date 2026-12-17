@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -97,35 +98,9 @@ func main() {
 		reg = nil
 	}
 
-	// Preflight the User-Agent before doing any real work. cf_clearance
-	// is bound to the UA of the browser that solved the challenge, and
-	// that browser drifts ahead of whatever was last pasted into
-	// cookies.json every time Chrome updates. Probing repairs the drift
-	// silently instead of failing the whole run with a 403. The cookie
-	// is for the source site only, so a manga the registry knows to be
-	// another kind is not probed.
-	if probesUserAgent(reg, slug, mangaURL) {
-		if healed, changed, herr := f.HealUserAgent(context.Background(), mangaURL); herr != nil {
-			fmt.Fprintln(os.Stderr, herr)
-			if h := forbiddenHint(herr, *cookiesPath); h != "" {
-				fmt.Fprintln(os.Stderr, h)
-			}
-			os.Exit(1)
-		} else if changed {
-			fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", healed)
-			if serr := fetcher.SaveUserAgent(*cookiesPath, healed); serr != nil {
-				fmt.Fprintln(os.Stderr, "warning: could not persist healed user-agent:", serr)
-			}
-		}
-	}
-
 	logger := log.New(os.Stderr, "", 0)
-	adapter, err := siteresolve.Resolve(context.Background(), f, logger, reg, slug, mangaURL)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if h := forbiddenHint(err, *cookiesPath); h != "" {
-			fmt.Fprintln(os.Stderr, h)
-		}
+	adapter, ok := resolveAdapter(context.Background(), os.Stderr, f, f.HealUserAgent, *cookiesPath, reg, logger, slug, mangaURL)
+	if !ok {
 		os.Exit(1)
 	}
 
@@ -172,6 +147,58 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// healFunc probes probeURL with User-Agent candidates and returns the
+// one that works, and whether it differs from the stored one.
+type healFunc func(ctx context.Context, probeURL string) (string, bool, error)
+
+// resolveAdapter readies a sync run: it heals the User-Agent when the
+// run may read through the cookie, then resolves the adapter. On
+// failure it writes the error and what to do about it to w, and returns
+// false.
+//
+// cf_clearance is bound to the UA of the browser that solved the
+// challenge, and that browser drifts ahead of whatever was last pasted
+// into cookies.json every time Chrome updates. Healing first repairs
+// the drift silently instead of failing the run with a 403. A manga the
+// registry knows to be another kind than the source is not probed. A
+// 403 before the kind is known could be any Cloudflare site's token, so
+// it names the host (siteresolve.ForbiddenBeforeKind).
+func resolveAdapter(ctx context.Context, w io.Writer, f fetcher.Fetcher, heal healFunc, cookiesPath string, reg *registry.Registry, logger *log.Logger, name, mangaURL string) (siteresolve.Adapter, bool) {
+	_, known := siteresolve.Known(reg, name, mangaURL)
+	if probesUserAgent(reg, name, mangaURL) {
+		healed, changed, err := heal(ctx, mangaURL)
+		switch {
+		case err != nil && !known && errors.Is(err, fetcher.ErrCloudflareExpired):
+			fmt.Fprintln(w, siteresolve.ForbiddenBeforeKind(mangaURL, err))
+			return siteresolve.Adapter{}, false
+		case err != nil:
+			fmt.Fprintln(w, err)
+			if h := forbiddenHint(err, cookiesPath); h != "" {
+				fmt.Fprintln(w, h)
+			}
+			return siteresolve.Adapter{}, false
+		case changed:
+			fmt.Fprintln(w, "user-agent drifted; healed to:", healed)
+			if serr := fetcher.SaveUserAgent(cookiesPath, healed); serr != nil {
+				fmt.Fprintln(w, "warning: could not persist healed user-agent:", serr)
+			}
+		}
+	}
+	adapter, err := siteresolve.Resolve(ctx, f, logger, reg, name, mangaURL)
+	if err != nil {
+		// A 403 here is on a page whose kind is not known, and the
+		// error already names the host and the fix.
+		fmt.Fprintln(w, err)
+		if !errors.Is(err, fetcher.ErrCloudflareExpired) {
+			if h := forbiddenHint(err, cookiesPath); h != "" {
+				fmt.Fprintln(w, h)
+			}
+		}
+		return siteresolve.Adapter{}, false
+	}
+	return adapter, true
 }
 
 // forbiddenHint tells the user what to do about a 403, or returns ""

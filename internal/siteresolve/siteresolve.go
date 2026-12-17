@@ -10,6 +10,7 @@ import (
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pdfpages"
 	"github.com/anhpham/downloader/internal/site"
+	"github.com/anhpham/downloader/internal/site/comicservice"
 	"github.com/anhpham/downloader/internal/site/madara"
 	sourcesite "github.com/anhpham/downloader/internal/site/source"
 )
@@ -26,6 +27,11 @@ const KindSource Kind = "source"
 // chapters are page images or Google Drive PDFs, and it has no comments
 // page this tool can read.
 const KindMadara Kind = "madara"
+
+// KindComicService is any site on the "ComicService.asmx" comic
+// platform. It has no comments this tool reads, and its pages need that
+// host's own cf_clearance, so a 403 there is the token expiring.
+const KindComicService Kind = "comicservice"
 
 // Adapter is everything a run needs that differs between kinds of site.
 type Adapter struct {
@@ -58,6 +64,12 @@ func For(kind Kind, f fetcher.Fetcher, logger *log.Logger) (Adapter, error) {
 			NoComments:         true,
 			Preflight:          pdfpages.CheckTools,
 			ForbiddenIsRefusal: true,
+		}, nil
+	case kind == KindComicService:
+		return Adapter{
+			Site:       &comicservice.Site{Fetcher: f, Logger: logger},
+			Kind:       KindComicService,
+			NoComments: true,
 		}, nil
 	default:
 		return Adapter{}, fmt.Errorf("unknown site kind %q", kind)

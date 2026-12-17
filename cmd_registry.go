@@ -114,10 +114,9 @@ func runRegister(args []string) int {
 		}
 		adapter, err := siteresolve.Resolve(context.Background(), f, nil, reg, name, u)
 		if err != nil {
+			// A 403 here already names the host and the fix
+			// (siteresolve.ForbiddenBeforeKind).
 			fmt.Fprintln(os.Stderr, err)
-			if errors.Is(err, fetcher.ErrCloudflareExpired) {
-				fmt.Fprintln(os.Stderr, "→ refresh cf_clearance in", *cookiesPath, "or pass --kind")
-			}
 			return 1
 		}
 		kind = adapter.Kind
