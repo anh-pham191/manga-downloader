@@ -37,11 +37,17 @@ const (
 )
 
 // driveHosts are the hosts FileID accepts links from and Download
-// follows a confirmation form to.
+// follows a confirmation form to. Site adapters ask IsHost, so a
+// chapter embedding a file on any of them is read as a Drive PDF.
 var driveHosts = map[string]bool{
 	"drive.google.com":             true,
 	"drive.usercontent.google.com": true,
 	"docs.google.com":              true,
+}
+
+// IsHost reports whether host (no port, any case) serves Drive files.
+func IsHost(host string) bool {
+	return driveHosts[strings.ToLower(host)]
 }
 
 // FileID reads the file id (and resource key, if any) from a Drive
@@ -49,7 +55,7 @@ var driveHosts = map[string]bool{
 // not on a Drive host or carry no id.
 func FileID(raw string) (File, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || !driveHosts[strings.ToLower(u.Hostname())] {
+	if err != nil || !IsHost(u.Hostname()) {
 		return File{}, false
 	}
 	q := u.Query()
@@ -110,11 +116,13 @@ func Download(ctx context.Context, f fetcher.Fetcher, file File) ([]byte, error)
 }
 
 // get performs one GET. The fetcher reports every 403 as a Cloudflare
-// expiry; from Drive that is a refusal, so the Cloudflare error is
-// replaced, not wrapped, and callers never read it as token expiry.
+// expiry, or as fetcher.ErrSiteRefused when the run reads through
+// fetcher.ForbiddenAsRefusal; from Drive either is a refusal, so the
+// error is replaced, not wrapped, and callers never read it as token
+// expiry.
 func get(ctx context.Context, f fetcher.Fetcher, id, u string) ([]byte, error) {
 	resp, err := f.Get(ctx, fetcher.Request{URL: u})
-	if errors.Is(err, fetcher.ErrCloudflareExpired) {
+	if errors.Is(err, fetcher.ErrCloudflareExpired) || errors.Is(err, fetcher.ErrSiteRefused) {
 		return nil, refused(id, "HTTP 403")
 	}
 	if err != nil {
@@ -143,7 +151,7 @@ func confirmURL(doc *goquery.Document, base, resourceKey string) (string, bool, 
 		return "", false, errors.New("confirmation form has a bad action")
 	}
 	target := baseURL.ResolveReference(action)
-	if target.Scheme != "https" || !driveHosts[strings.ToLower(target.Hostname())] {
+	if target.Scheme != "https" || !IsHost(target.Hostname()) {
 		return "", false, fmt.Errorf("confirmation form points off Drive (%s)", target.Hostname())
 	}
 	q := target.Query()

@@ -350,3 +350,15 @@ func TestConvertDir_AVIFPagesNeedNoSlot(t *testing.T) {
 	}
 	assertNames(t, dir, []string{"001.avif", "002.avif"})
 }
+
+// A stem clash is a content problem with the folder, not a filesystem
+// failure: callers tell the two apart with ErrStemClash.
+func TestConvertDir_StemClashIsErrStemClash(t *testing.T) {
+	skipWithoutEncoder(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "001.jpg"), jpegBytes(t))
+	writeFile(t, filepath.Join(dir, "001.png"), pngBytes(t))
+	if _, err := ConvertDir(context.Background(), dir); !errors.Is(err, ErrStemClash) {
+		t.Fatalf("err = %v, want ErrStemClash", err)
+	}
+}

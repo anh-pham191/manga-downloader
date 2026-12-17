@@ -98,15 +98,16 @@ func (e *SyncExecutor) Run(ctx context.Context, mode pipeline.Mode, in SyncInput
 	}
 
 	opts := pipeline.Opts{
-		Mode:        mode,
-		MangaURL:    in.URL,
-		Root:        e.Root,
-		Name:        name,
-		Concurrency: defaultConcurrency(in.Concurrency),
-		Site:        adapter.Site,
-		Fetcher:     f,
-		NoComments:  adapter.NoComments,
-		Preflight:   adapter.Preflight,
+		Mode:               mode,
+		MangaURL:           in.URL,
+		Root:               e.Root,
+		Name:               name,
+		Concurrency:        defaultConcurrency(in.Concurrency),
+		Site:               adapter.Site,
+		Fetcher:            f,
+		NoComments:         adapter.NoComments,
+		Preflight:          adapter.Preflight,
+		ForbiddenIsRefusal: adapter.ForbiddenIsRefusal,
 	}
 	if mode != pipeline.SyncComments {
 		opts.From = in.From

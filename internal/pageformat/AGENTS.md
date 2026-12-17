@@ -17,7 +17,8 @@ when `avifenc` is missing. It imports nothing from `pipeline`,
   Only bytes that are not a readable image become a notice page. Both
   are returned in `[]SkippedPage`. One bad image never fails a
   chapter; only a missing encoder, a cancelled context, two pages
-  sharing a stem or a filesystem error does.
+  sharing a stem (`ErrStemClash`, so callers can tell it from a
+  filesystem error) or a filesystem error does.
 - **Settings live in one place:** `encoderArgs` in `encoder.go`.
 - **One process-wide encode limit.** `encodeSlots` (NumCPU) is shared
   by every `ConvertDir` call, so concurrent chapters never start

@@ -37,6 +37,10 @@ type Adapter struct {
 	// Preflight checks for any tools the site needs beyond the AVIF
 	// encoder, once before downloading pages. nil means none.
 	Preflight func() error
+	// ForbiddenIsRefusal is set for a site the cf_clearance cookie is
+	// not for: a 403 there is the site refusing, not the cookie
+	// expiring. The zero value keeps the source's reading of a 403.
+	ForbiddenIsRefusal bool
 }
 
 // For returns the adapter for kind, reading through f. logger, when
@@ -49,10 +53,11 @@ func For(kind Kind, f fetcher.Fetcher, logger *log.Logger) (Adapter, error) {
 		return Adapter{Site: &sourcesite.Site{Fetcher: f}, Kind: KindSource}, nil
 	case kind == KindMadara:
 		return Adapter{
-			Site:       &madara.Site{Fetcher: f, Logger: logger},
-			Kind:       KindMadara,
-			NoComments: true,
-			Preflight:  pdfpages.CheckTools,
+			Site:               &madara.Site{Fetcher: f, Logger: logger},
+			Kind:               KindMadara,
+			NoComments:         true,
+			Preflight:          pdfpages.CheckTools,
+			ForbiddenIsRefusal: true,
 		}, nil
 	default:
 		return Adapter{}, fmt.Errorf("unknown site kind %q", kind)
