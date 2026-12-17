@@ -11,6 +11,14 @@ protected source site to local disk. See [`README.md`](./README.md)
 for end-user docs and [`PLAN.md`](./PLAN.md) for the design +
 acceptance criteria the v1 implementation was built against.
 
+## Folder instructions
+
+Read the folder's instructions file before editing there.
+
+| Folder | Covers |
+|---|---|
+| [`internal/pageformat/`](./internal/pageformat/AGENTS.md) | Converting a chapter folder's pages to AVIF: format sniffing, encoder lookup and settings, notice fallback. |
+
 ## What's already settled (don't relitigate)
 
 - **No headless browser.** We tried `chromedp` (both headless and
@@ -32,6 +40,16 @@ acceptance criteria the v1 implementation was built against.
   returned `[]MissingImage`, and the chapter still gets its `.ok`. Only a
   Cloudflare 403, a cancelled context, or *every* image failing is fatal.
   Missing images are not retried on later runs — the chapter is complete.
+  A page whose bytes are not a readable image is handled the same way
+  (`pageformat.ConvertDir` returns it as a `SkippedPage` and writes a
+  notice), and counts towards "every image failing": a chapter whose
+  image pages are all fetch misses or notices fails without `.ok`
+  (`pipeline.executeTask`).
+- **Every page is stored as AVIF.** `pipeline.executeTask` fetches the
+  chapter, gives up its fetch slot, then runs `pageformat.ConvertDir`
+  before writing `.ok`. `RunResult` checks for `avifenc` once before downloading
+  any pages, and converts every other `.ok` scratch chapter before
+  staging so a chapter left by an older binary cannot slip through.
 - **403 = Cloudflare expiry.** The fetcher surfaces it as
   `fetcher.ErrCloudflareExpired`. Don't retry it; surface the
   refresh instructions.
@@ -66,8 +84,12 @@ or `fetcher`.
 ## Comments
 
 Each chapter's reader comments are scraped and rendered into a single
-`zzz-comments.png` page inside the chapter folder (the `zzz-` prefix
-sorts it last in the `.cbz`). Logic lives in `internal/comments/`.
+comments page inside the chapter folder (the `zzz-` prefix sorts it
+last in the `.cbz`). Logic lives in `internal/comments/`. It is
+rendered as `zzz-comments.png` (`layout.LegacyCommentsFilename`) and
+converted with the pages to `zzz-comments.avif`
+(`layout.CommentsFilename`). `layout.IsCommentsEntry` accepts both
+names, because an archive restored from before AVIF still holds the PNG.
 
 - **Replies are scraped one level deep.** A top-level comment with a
   "N phản hồi" expander gets `Comment.Replies` from the same endpoint
@@ -99,12 +121,15 @@ sorts it last in the `.cbz`). Logic lives in `internal/comments/`.
   New chapters pulled by `sync-manga`/`resume` already get 5 pages with
   no flag, because `executeTask` calls `comments.Scrape` for every
   task regardless of kind.
-- **Staging replaces, never duplicates.** `archive.stageViaGoZip`
-  skips copying any existing archive entry a scratch chapter is about
-  to write (keyed `chap-XXXX/<file>`), so a re-rendered
-  `zzz-comments.png` overwrites the old one instead of producing a
-  duplicate zip entry. The large-archive `stageViaOSZip` path relies
-  on `zip` freshening same-named entries for the same effect. A refresh
+- **Staging replaces, never duplicates.** Replacement is keyed by
+  page stem (`chap-XXXX/<name-without-extension>`), so a new
+  `zzz-comments.avif` replaces an old `zzz-comments.png`, and `001.avif`
+  replaces `001.jpg`. `archive.stageViaGoZip` skips copying any
+  existing entry with a scratch page's stem. The large-archive
+  `stageViaOSZip` path copies the archive to its temp file, runs
+  `zip -nw -d` there for same-stem entries with a different name (only
+  when there are any), then lets `zip` freshen same-named entries; the
+  live archive is untouched until the verified rename. A refresh
   that scrapes zero comments writes no file and leaves the old comments
   intact — it never deletes.
 

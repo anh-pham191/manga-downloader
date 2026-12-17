@@ -1,7 +1,7 @@
 // Package archive reads and writes .cbz archives for the
 // downloader. The reader (this file) classifies existing entries
-// against the layout package's conventions; the writer (added in
-// Task 11) does stage-and-rename.
+// against the layout package's conventions; the writer does
+// stage-and-rename.
 package archive
 
 import (
@@ -19,7 +19,8 @@ type Inspection struct {
 	// at least one image entry.
 	Have map[string]bool
 	// HaveComments is the subset of Have whose chapter folder also
-	// contains a zzz-comments.png entry.
+	// contains a comments page under either name (see
+	// layout.IsCommentsEntry).
 	HaveComments map[string]bool
 }
 
@@ -47,7 +48,7 @@ func Inspect(cbzPath string) (Inspection, error) {
 		if dir == "." || dir == "" {
 			continue
 		}
-		if base == layout.CommentsFilename {
+		if layout.IsCommentsEntry(base) {
 			out.HaveComments[dir] = true
 			continue
 		}

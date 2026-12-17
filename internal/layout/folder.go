@@ -6,6 +6,7 @@ package layout
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -75,7 +76,19 @@ func digitWidth(n int) int {
 // reader-comments page inside a chapter folder. The zzz- prefix
 // makes it sort last alphabetically, so comic readers display it
 // as the final page of the chapter.
-const CommentsFilename = "zzz-comments.png"
+const CommentsFilename = "zzz-comments.avif"
+
+// LegacyCommentsFilename is the comments page name in archives
+// written before pages were stored as AVIF. Such archives (for
+// example one restored from backup) must still count as having
+// comments, so detection accepts both names.
+const LegacyCommentsFilename = "zzz-comments.png"
+
+// IsCommentsEntry reports whether base, a file name without any
+// directory, is a rendered comments page under either name.
+func IsCommentsEntry(base string) bool {
+	return base == CommentsFilename || base == LegacyCommentsFilename
+}
 
 // ImageName returns the filename for the N-th image in a chapter
 // (1-indexed), zero-padded to a minimum of 3 digits. Anything past
@@ -88,16 +101,14 @@ var chapterFolderPattern = regexp.MustCompile(`^chap-\d+(-\d+)?$`)
 var imageEntryPattern = regexp.MustCompile(`(?i)^chap-\d+(-\d+)?/[^/]+\.(jpg|jpeg|png|webp|gif|avif)$`)
 
 // IsImageEntry reports whether a zip-entry name matches the
-// downloader's image-name convention inside a chapter folder. The
-// comments PNG (CommentsFilename) is not counted as an image entry.
+// downloader's image-name convention inside a chapter folder. A
+// comments page (see IsCommentsEntry) is not counted as an image
+// entry.
 func IsImageEntry(zipEntryName string) bool {
 	if !imageEntryPattern.MatchString(zipEntryName) {
 		return false
 	}
-	if filepath.Base(zipEntryName) == CommentsFilename {
-		return false
-	}
-	return true
+	return !IsCommentsEntry(path.Base(zipEntryName))
 }
 
 // InferredWidth returns the zero-padding width observed across a

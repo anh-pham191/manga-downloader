@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/anhpham/downloader/internal/fetcher"
+	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/pipeline"
 )
 
@@ -16,6 +17,7 @@ const (
 	CodeBadInput       = "BAD_INPUT"
 	CodeInternal       = "INTERNAL"
 	CodeDomainMoved    = "DOMAIN_MOVED"
+	CodeEncoderMissing = "ENCODER_MISSING"
 )
 
 // ToolError is a structured error returned from any tool handler.
@@ -65,6 +67,12 @@ func MapError(err error) *ToolError {
 		return &ToolError{
 			Code:    CodeDomainMoved,
 			Message: "source host unreachable and no `domain` given; ask the user for the new host and call update_all again with `domain`",
+			Cause:   err,
+		}
+	case errors.Is(err, pageformat.ErrEncoderMissing):
+		return &ToolError{
+			Code:    CodeEncoderMissing,
+			Message: "the AVIF encoder (avifenc) is not installed; ask the user to run `brew install libavif`, then retry",
 			Cause:   err,
 		}
 	default:

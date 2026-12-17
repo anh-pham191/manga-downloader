@@ -108,8 +108,9 @@ func TestIsImageEntry(t *testing.T) {
 		{"jpg in chapter", "chap-0001/001.jpg", true},
 		{"webp in fractional chapter", "chap-0227-5/042.webp", true},
 		{"comments PNG is NOT image", "chap-0001/zzz-comments.png", false},
+		{"comments AVIF is NOT image", "chap-0001/zzz-comments.avif", false},
 		{"image with longer name", "chap-0001/cover.png", true},
-		{"gif is an image (Sket Dance ch.9 was re-downloaded every run)", "chap-0009/001.gif", true},
+		{"gif is an image (a GIF page was re-downloaded every run)", "chap-0009/001.gif", true},
 		{"avif is an image", "chap-0001/001.avif", true},
 		{"upper-case extension", "chap-0001/001.JPG", true},
 		{"DS_Store ignored", "chap-0001/.DS_Store", false},
@@ -127,7 +128,29 @@ func TestIsImageEntry(t *testing.T) {
 }
 
 func TestCommentsFilename(t *testing.T) {
-	if CommentsFilename != "zzz-comments.png" {
+	if CommentsFilename != "zzz-comments.avif" {
 		t.Fatalf("CommentsFilename = %q", CommentsFilename)
+	}
+	if LegacyCommentsFilename != "zzz-comments.png" {
+		t.Fatalf("LegacyCommentsFilename = %q", LegacyCommentsFilename)
+	}
+}
+
+func TestIsCommentsEntry(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"zzz-comments.avif", true},
+		{"zzz-comments.png", true},
+		{"zzz-comments.jpg", false},
+		{"001.avif", false},
+		{"chap-0001/zzz-comments.avif", false}, // takes a base name, not a path
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := IsCommentsEntry(c.in); got != c.want {
+			t.Errorf("IsCommentsEntry(%q) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

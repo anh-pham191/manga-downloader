@@ -1,17 +1,19 @@
 # downloader
 
 A small Go CLI that mirrors a manga from a Cloudflare-protected
-source site to local disk for offline reading. Each chapter becomes
-a folder of zero-padded JPEGs, with a `.done` sentinel so re-runs
-skip what's already on disk.
+source site to local disk for offline reading. Each manga becomes one
+`<Manga Name>.cbz` archive holding a folder per chapter of zero-padded
+AVIF pages, with the chapter's reader comments as its last page.
+Re-runs read the archive to see which chapters it already holds and
+fetch only the rest.
 
 ```text
 ~/Documents/Manga/
-└── <Manga Name>/
+└── <Manga Name>.cbz
     ├── chap-0001/
-    │   ├── 001.jpg
-    │   ├── 002.jpg
-    │   └── .done
+    │   ├── 001.avif
+    │   ├── 002.avif
+    │   └── zzz-comments.avif
     ├── chap-0002/
     └── …
 ```
@@ -42,6 +44,9 @@ the only path that survived contact with Cloudflare in practice.
 Requirements:
 
 - Go 1.21 or newer
+- `avifenc`, the AVIF encoder from libavif (`brew install libavif`).
+  Every page is stored as AVIF, so a sync with work to do stops
+  before downloading any pages if `avifenc` is missing.
 - macOS, Linux, or Windows — only macOS is exercised; the code uses
   no platform-specific APIs.
 
@@ -200,6 +205,13 @@ on macOS):
 Replace `<absolute-path-to-repo>` with the directory you cloned this
 repo into (Claude Desktop needs an absolute path).
 
+Claude Desktop starts the server with a minimal `PATH`. The downloader
+also looks for `avifenc` in `/opt/homebrew/bin` and `/usr/local/bin`,
+so a Homebrew install works without extra config. If `avifenc` lives
+elsewhere, add an `"env"` key next to `"args"`, for example
+`"env": {"PATH": "/path/to/dir-with-avifenc:/usr/bin:/bin"}`. A missing
+encoder comes back as an `ENCODER_MISSING` error.
+
 Restart Claude Desktop. You can then ask things like:
 
 - "List my manga."
@@ -246,10 +258,18 @@ Expect a single JSON line on stdout naming the server
   429, 5xx, and dial errors. 403 is treated as Cloudflare expiry and
   surfaced immediately.
 - **Politeness**: 200–500 ms jitter between successful requests.
+- **AVIF pages**: every page is converted to AVIF (`avifenc -q 50
+  -s 6`) before the chapter is staged, whatever format the source
+  served. GIF pages keep their first frame only. Bytes that are not a
+  readable image are replaced by a notice page, like a missing image;
+  a readable image the encoder rejects stays in its original format,
+  and so does a very large page (over 16384 px on a side, such as a
+  long comments page).
+  A chapter in which no image is readable fails and is retried.
 - **Comments**: each chapter's top-level comments are scraped (up to 5
-  pages, stopping early on the first empty page) and rendered into a
-  `zzz-comments.png` inside the chapter folder. Replies are not
-  scraped. New chapters get comments automatically; to refresh comments
+  pages, stopping early on the first empty page), with their replies,
+  and rendered into a `zzz-comments.avif` page inside the chapter
+  folder. New chapters get comments automatically; to refresh comments
   on chapters already in the archive, use
   `sync-comments --refresh-comments`, which replaces the existing
   comments page rather than duplicating it.
