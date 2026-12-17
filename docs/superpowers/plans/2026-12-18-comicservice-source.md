@@ -2,20 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Download and update titles from sites built on the "ComicService.asmx" comic platform, with comments. Each Cloudflare-protected site has its own token, and update runs can be limited to one site kind and run side by side.
+**Goal:** Download and update titles from sites built on the "ComicService.asmx" comic platform. Each Cloudflare-protected site has its own token, and update runs can be limited to one site kind and run side by side.
 
 **Architecture:** Two PRs. PR A deletes the MCP server. It is running separately on `chore/remove-mcp`, and PR B branches from `main` after PR A merges. PR B adds `KindComicService` beside `source` and `madara`. It adds:
 - an adapter in `internal/site/comicservice`;
-- a comment reader in `internal/comments`;
-- per-kind comment readers on `siteresolve.Adapter`;
 - per-host tokens through a new `set-token` command, with the cookie file locked;
 - `update-all --kind`;
 - token expiry, User-Agent healing and domain moves handled per kind and host.
 
-**Tech Stack:** Go: `internal/fetcher` over `net/http`, `goquery`, `encoding/json`, `golang.org/x/net/publicsuffix` (already a dependency), the existing `pageformat` AVIF step, and `comments.Render`.
+**Tech Stack:** Go: `internal/fetcher` over `net/http`, `goquery`, `encoding/json`, `golang.org/x/net/publicsuffix` (already a dependency), the existing `pageformat` AVIF step.
 
 **Spec:** this file. Decisions agreed with the owner:
-1. Comments are included for this kind.
+1. No comments for this kind: the site's comment system is empty everywhere, so the adapter sets `NoComments: true` like madara. A comment reader is a follow-up only if the site's comments come back.
 2. Each Cloudflare site has its own `cf_clearance`. Runs for different kinds may run at the same time; one run stays sequential.
 3. When a kind's host is unreachable, the run asks for that kind's new domain and rewrites only that kind's entries on the old host.
 4. The MCP server is removed entirely, as PR A.
@@ -24,7 +22,7 @@ Two of the owner's requests are already done:
 - The leftover-chapter fix is on `main`: `convertMarked` runs before `runTasks` (`pipeline.go:174-179`), and `TestRunResult_UnconvertibleLeftoverIsDownloadedAgain` covers it.
 - Every Madara-kind title is registered and marked finished.
 
-**Order:** PR B's adapter and comment tasks (B1, B2a, B2b, B3) can start on `main` now. B4a onwards touch code that PR A deletes, so they start once PR A has merged, or rebase onto it.
+**Order:** PR B's adapter tasks (B1, B2a, B2b) can start on `main` now. B4b onwards touch code that PR A deletes, so they start once PR A has merged, or rebase onto it.
 
 ## Global Constraints
 
@@ -69,21 +67,18 @@ Two of the owner's requests are already done:
 
 ### Task B1: Capture and sanitise fixtures (orchestrator, needs the owner's live token)
 
-**Files:** Create `internal/site/comicservice/testdata/` and `internal/comments/testdata/comicservice/`.
+**Files:** Create `internal/site/comicservice/testdata/`. (Done: the comment endpoint was found but returns no comments site-wide, so no comment fixtures.)
 
 - [ ] **Step 1:** Use `curl` with the owner's `cf_clearance`, the cookie file's `user_agent`, and **the same header set `HTTPFetcher` sends** (`internal/fetcher/http.go`, including its image `Accept` header on every GET). Requests go to the page host; image requests set Referer to `https://<host>/`.
   - Then vary one header at a time, and record which headers each endpoint actually needs and what content type it returns.
   - Also record:
     - the chapter list's order (newest first or oldest first);
     - whether the title page itself returns 403 without a token, which the User-Agent heal probe depends on;
-    - whether the comment endpoint is a GET, a form POST or a JSON POST.
 
   Save:
   - `title.html`, the title page;
   - `chapters.json`, from `/Comic/Services/ComicService.asmx/ChapterList?slug=<slug>`. Fetch it twice, once with and once without `X-Requested-With`, and record whether the header is needed;
   - `chapter.html`, one chapter page;
-  - the comment list for a chapter with at least 2 pages of comments, `comments-1` and `comments-2`, in whatever format the site returns. Find the endpoint, method and parameters in the site's `main.js` and `comment.js`;
-  - one reply-thread response, if replies are fetched separately;
   - `challenge.html`, a 403 challenge page;
   - one image response from the image CDN without a Referer, to record its status code.
 - [ ] **Step 2:** Rewrite every real host to `example.com` or `img.example.net`, slugs and titles to `sample-manga` and "Sample Manga", and user names to `reader1`, `reader2` and so on. Otherwise keep the structure.
@@ -92,7 +87,6 @@ Two of the owner's requests are already done:
   - Record those as a follow-up clean-up PR. B5 replaces the ones in code it edits.
 - [ ] **Step 4:** Record the results:
   - the chapter-list contract (field types, whether the header is needed) goes in `internal/site/comicservice/AGENTS.md`;
-  - the comment and reply contract goes in a new `internal/comments/AGENTS.md`, listed in the root index.
 
 ### Task B2a: Pure refactor — share position numbering (own commit)
 
@@ -144,47 +138,9 @@ Modify `internal/fetcher` only if B1 found that a header must differ from the fe
 - [ ] **Step 4:** Run `go test ./internal/site/...` and expect PASS.
 - [ ] **Step 5:** Commit.
 
-### Task B3: Comment reader for comicservice
-
-**Files:** Create `internal/comments/comicservice.go` and `comicservice_test.go`. Touch `scraper.go` only to share helpers.
-
-If B1 found that the comment endpoint takes a JSON body, add `Fetcher.PostJSON(ctx, url string, body any, referer string) (*Response, error)` with a test, and update the fakes.
-
-**Interface:** `func ScrapeComicService(ctx context.Context, chapterURL string, f fetcher.Fetcher) ([]Comment, error)`.
-
-**Behaviour:** it uses the B1 contract.
-- It pages up to `maxCommentPages`, stopping at the first empty page, and fetches replies up to `maxReplyPages`, one level deep.
-- It fills `Name`, `Level`, `Body` (NFC, with emote placeholders and images resolved as `Scrape` does them), `LikeCount`, `ReplyTo` and `Replies`, in the site's order.
-- A chapter with no comments returns an empty slice and no error.
-
-- [ ] **Step 1:** Write the failing tests, all with a fake fetcher serving the B1 fixtures:
-  - `TestScrapeComicService_Pages`
-  - `TestScrapeComicService_Replies`
-  - `TestScrapeComicService_NoComments`
-  - `TestScrapeComicService_Renders` (the result passes through `Render`)
-- [ ] **Step 2:** Run the tests and expect FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run the tests and expect PASS.
-- [ ] **Step 5:** Commit.
-
-### Task B4a: Comment readers per kind (replaces `NoComments`)
-
-- **Adapter field:** `Adapter.Comments func(ctx context.Context, chapterURL string, f fetcher.Fetcher) ([]comments.Comment, error)`; nil means no comments. `pipeline.Opts.Comments` has the same type.
-  - The source sets `comments.Scrape`, madara sets nil, and comicservice (B4b) sets `comments.ScrapeComicService`.
-  - `writeComments` calls `opts.Comments`. `SyncComments` mode refuses when it is nil.
-- **Delete `NoComments` everywhere:** `main.go:158`, `updateall.go:117`, `pipeline.go:37-40,78,144,334` and `siteresolve.go:34-36,58`.
-- **Default flips:** the zero value now means **no comments**.
-  - Reword the siteresolve `AGENTS.md` invariant ("zero means comments on").
-  - Test edits, named as such in the report:
-    - add `Comments: comments.Scrape` to every test `Opts` that expected a comments page by default (`convert_test.go:118,145,162,190`, and every `pipeline_test.go` case that `grep -rn 'wantChapter\|CommentsFilename' internal/pipeline/*_test.go` shows);
-    - delete `NoComments: true` from `detect_test.go:49`, `siteresolve_test.go:37`, `updateall_kinds_test.go:40`, `updateall_resolve_test.go:58`, `empty_test.go:58`, `refusal_test.go:60`, `pdf_test.go:114,134`, `convert_test.go:253,301` and `sitecaps_test.go:82,116,140`;
-    - turn the adapter assertions in `updateall_kinds_test.go:53,57` and `updateall_resolve_test.go:62` into `Comments == nil` / `!= nil` checks;
-    - rename `TestRunResult_NoCommentsPlansNoRenderAndNeverScrapes` to `TestRunResult_NilCommentsPlansNoRenderAndNeverScrapes`.
-- **Acceptance:** `grep -rn NoComments --include='*.go' .` returns nothing; the gates are clean.
-
 ### Task B4b: The kind, detection, and 403s before the kind is known
 
-- **New kind:** `const KindComicService Kind = "comicservice"`. `For` returns `Site: &comicservice.Site{...}`, `Comments: comments.ScrapeComicService` and `Forbidden: siteresolve.ForbiddenPageHost` (see B4c).
+- **New kind:** `const KindComicService Kind = "comicservice"`. `For` returns `Site: &comicservice.Site{...}`, `NoComments: true` and `Forbidden: siteresolve.ForbiddenPageHost` (see B4c).
 - **Detection:** `Detect` returns comicservice when the HTML contains `ComicService.asmx` or `gOpts.comicSlug`. `register --kind comicservice` works.
 - **A 403 before the kind is known:**
   - In `Resolve`, a 403 on an unknown URL returns `fmt.Errorf("%s refused the request (403): set its token with \"downloader set-token %s <value>\", or register it with --kind: %w", host, host, err)`. It still wraps `ErrCloudflareExpired`.
@@ -269,7 +225,7 @@ If B1 found that the comment endpoint takes a JSON body, add `Fetcher.PostJSON(c
 
 ### Task B6: Docs, owner script, live check, registry (orchestrator)
 
-- [ ] **Step 1:** Update the README (site kinds, `set-token`, `update-all --kind`) and the root `AGENTS.md` (settled rules for 403 per host, comments per kind, one User-Agent, and the index).
+- [ ] **Step 1:** Update the README (site kinds, `set-token`, `update-all --kind`) and the root `AGENTS.md` (settled rules for 403 per host, one User-Agent, and the index).
 - [ ] **Step 2:** Update the owner's own script `~/.local/bin/manga-update`, which is outside the repo, so it takes a site argument that the script maps to a kind, plus an optional new host.
   - The order is: build, then `set-token`, then run. The old binary has no `set-token`.
   - It prompts for that site's token and calls `bin/downloader set-token --kind <kind>`. With a new host it calls `set-token <newhost>` and then `update-all --kind <kind> --domain <newhost>`, because the registry still holds the dead host. The jq replacement goes.
@@ -278,7 +234,7 @@ If B1 found that the comment endpoint takes a JSON body, add `Fetcher.PostJSON(c
   - It runs `update-all --kind <kind>`.
   - It no longer mentions MCP.
 - [ ] **Step 3:** Run a live check on a throwaway root with a fresh token: `sync-manga --to 2` on one comicservice title.
-  - Expect 2 chapters, every page AVIF, one comments page per chapter, and the kind stored as comicservice.
+  - Expect 2 chapters, every page AVIF, no comments page, and the kind stored as comicservice.
   - Then run `update-all --kind comicservice` on that root: 0 new chapters, status ok.
 - [ ] **Step 4:** In the real registry, register the owner's already downloaded comicservice title with `register --kind comicservice "<title>" <url>`, then `finish "<title>"`. Check it with `downloader list`.
 - [ ] **Step 5:** Delete the throwaway root and the capture files. Push PR B and open it, without merging.
