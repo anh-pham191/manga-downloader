@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anhpham/downloader/internal/fetcher"
+	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/registry"
 	"github.com/anhpham/downloader/internal/site"
 )
@@ -259,6 +261,26 @@ func TestUpdateAll_CloudflareMidLoopStops(t *testing.T) {
 	}
 	if len(res.Outcomes) != 1 || res.Outcomes[0].Status != "failed" {
 		t.Fatalf("outcomes %+v", res.Outcomes)
+	}
+}
+
+func TestUpdateAll_MissingEncoderStops(t *testing.T) {
+	reg := newReg(t, map[string]string{"A": "https://h.example/a", "B": "https://h.example/b"})
+	var ran []string
+	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+		Root: reg.Root(), Registry: reg,
+		Site:    &scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}},
+		Fetcher: nopFetcher{},
+		Runner: func(_ context.Context, o Opts) (Result, error) {
+			ran = append(ran, o.Name)
+			return Result{}, fmt.Errorf("check encoder: %w", pageformat.ErrEncoderMissing)
+		},
+	})
+	if !errors.Is(err, pageformat.ErrEncoderMissing) {
+		t.Fatalf("want ErrEncoderMissing, got %v", err)
+	}
+	if len(ran) != 1 {
+		t.Fatalf("must stop after the first missing-encoder failure, ran %v", ran)
 	}
 }
 

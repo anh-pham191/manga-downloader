@@ -31,10 +31,19 @@ func (f *fakeSite) Search(_ context.Context, _, _ string) ([]site.SearchHit, err
 type fakeFetcher struct {
 	chapterHTML []byte
 	imageBytes  []byte
+	// imageBodies overrides imageBytes for the image URLs whose path
+	// ends in the key (such as "/0.jpg").
+	imageBodies map[string][]byte
 }
 
 func (f *fakeFetcher) Get(_ context.Context, req fetcher.Request) (*fetcher.Response, error) {
-	if strings.HasSuffix(req.URL, ".jpg") {
+	// Match on the path: fixture image URLs carry a query string.
+	if u, err := url.Parse(req.URL); err == nil && strings.HasSuffix(u.Path, ".jpg") {
+		for suffix, body := range f.imageBodies {
+			if strings.HasSuffix(u.Path, suffix) {
+				return &fetcher.Response{Body: body, ContentType: "image/jpeg"}, nil
+			}
+		}
 		return &fetcher.Response{Body: f.imageBytes, ContentType: "image/jpeg"}, nil
 	}
 	return &fetcher.Response{Body: f.chapterHTML, ContentType: "text/html"}, nil
@@ -44,6 +53,7 @@ func (f *fakeFetcher) Post(_ context.Context, _ fetcher.Request, _ url.Values) (
 }
 
 func TestRun_FreshSyncManga(t *testing.T) {
+	requireEncoder(t)
 	raw, err := os.ReadFile("../comments/testdata/chapter-with-comments.html")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +66,7 @@ func TestRun_FreshSyncManga(t *testing.T) {
 		Name:        "m",
 		Concurrency: 2,
 		Site:        &fakeSite{chs: []site.Chapter{{Number: "1", URL: "https://example.com/m-chap-1"}}},
-		Fetcher:     &fakeFetcher{chapterHTML: raw, imageBytes: []byte("FAKEJPEG")},
+		Fetcher:     &fakeFetcher{chapterHTML: raw, imageBytes: testJPEG(t)},
 		Logger:      log.New(os.Stderr, "", 0),
 	}
 	if err := Run(context.Background(), opts); err != nil {
@@ -115,6 +125,7 @@ func TestRun_ConcurrentInvocationFailsFast(t *testing.T) {
 }
 
 func TestRunResult_CountsNewChapters(t *testing.T) {
+	requireEncoder(t)
 	raw, err := os.ReadFile("../comments/testdata/chapter-with-comments.html")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +141,7 @@ func TestRunResult_CountsNewChapters(t *testing.T) {
 			{Number: "1", URL: "https://example.com/manga/1"},
 			{Number: "2", URL: "https://example.com/manga/2"},
 		}},
-		Fetcher: &fakeFetcher{chapterHTML: raw, imageBytes: []byte("FAKEJPEG")},
+		Fetcher: &fakeFetcher{chapterHTML: raw, imageBytes: testJPEG(t)},
 	}
 	res, err := RunResult(context.Background(), opts)
 	if err != nil {
@@ -150,18 +161,19 @@ func TestRunResult_CountsNewChapters(t *testing.T) {
 }
 
 func TestRunResult_ZeroResultOnStageFailure(t *testing.T) {
+	requireEncoder(t)
 	raw, err := os.ReadFile("../comments/testdata/chapter-with-comments.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	// Pre-create the .cbz path as a non-empty directory so StageAndRename
-	// fails when it tries to open/replace it as a zip archive.
-	cbzPath := filepath.Join(root, "m.cbz")
-	if err := os.MkdirAll(cbzPath, 0o755); err != nil {
+	// Pre-create staging's temp path as a non-empty directory, so
+	// Inspect sees no archive but StageAndRename cannot create the file.
+	tmpPath := filepath.Join(root, "m.cbz.tmp")
+	if err := os.MkdirAll(tmpPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cbzPath, "blocker"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpPath, "blocker"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	opts := Opts{
@@ -173,11 +185,14 @@ func TestRunResult_ZeroResultOnStageFailure(t *testing.T) {
 		Site: &fakeSite{chs: []site.Chapter{
 			{Number: "1", URL: "https://example.com/manga/1"},
 		}},
-		Fetcher: &fakeFetcher{chapterHTML: raw, imageBytes: []byte("FAKEJPEG")},
+		Fetcher: &fakeFetcher{chapterHTML: raw, imageBytes: testJPEG(t)},
 	}
 	res, err := RunResult(context.Background(), opts)
 	if err == nil {
 		t.Fatal("expected staging to fail, got nil error")
+	}
+	if !strings.HasPrefix(err.Error(), "stage:") {
+		t.Fatalf("err = %v, want a stage error", err)
 	}
 	if res != (Result{}) {
 		t.Fatalf("expected zero Result on stage failure, got %+v", res)

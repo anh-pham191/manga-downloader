@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // zip64SafeThreshold is the existing-archive size above which we
@@ -69,37 +71,20 @@ func stageViaGoZip(cbzPath, scratchRoot string) error {
 
 	zw := zip.NewWriter(tmp)
 
-	// Read the .ok-marked scratch chapters first and compute the set of
-	// entry names they will write, so existing archive entries of the
-	// same name are dropped (replaced) rather than duplicated.
-	chapters, err := readMarkedChapters(scratchRoot)
+	// Read the .ok-marked scratch entries first, so existing archive
+	// entries they replace are dropped rather than duplicated.
+	scratch, err := readScratchEntries(scratchRoot)
 	if err != nil {
 		cleanup()
 		return err
 	}
-	sort.Strings(chapters)
-
-	scratchNames := map[string]bool{}
-	for _, ch := range chapters {
-		ents, err := os.ReadDir(filepath.Join(scratchRoot, ch))
-		if err != nil {
-			cleanup()
-			return err
-		}
-		for _, e := range ents {
-			if e.Name() == ".ok" || e.IsDir() {
-				continue
-			}
-			scratchNames[ch+"/"+e.Name()] = true
-		}
-	}
 
 	// 1. Copy existing entries from cbzPath (if it exists) via raw,
-	//    skipping any name a scratch chapter will overwrite.
+	//    skipping any entry a scratch page replaces.
 	if zr, err := zip.OpenReader(cbzPath); err == nil {
 		defer zr.Close()
 		for _, f := range zr.File {
-			if scratchNames[f.Name] {
+			if scratch.replaces(f.Name) {
 				continue
 			}
 			rc, err := f.OpenRaw()
@@ -123,38 +108,24 @@ func stageViaGoZip(cbzPath, scratchRoot string) error {
 		return fmt.Errorf("open existing: %w", err)
 	}
 
-	// 2. Append scratch entries (already gathered above).
-	for _, ch := range chapters {
-		chDir := filepath.Join(scratchRoot, ch)
-		ents, err := os.ReadDir(chDir)
+	// 2. Append scratch entries.
+	for _, name := range scratch.names {
+		raw, err := os.ReadFile(filepath.Join(scratchRoot, filepath.FromSlash(name)))
 		if err != nil {
 			cleanup()
 			return err
 		}
-		// Stable order inside each chapter.
-		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
-		for _, e := range ents {
-			if e.Name() == ".ok" || e.IsDir() {
-				continue
-			}
-			srcPath := filepath.Join(chDir, e.Name())
-			raw, err := os.ReadFile(srcPath)
-			if err != nil {
-				cleanup()
-				return err
-			}
-			w, err := zw.CreateHeader(&zip.FileHeader{
-				Name:   ch + "/" + e.Name(),
-				Method: zip.Store,
-			})
-			if err != nil {
-				cleanup()
-				return err
-			}
-			if _, err := w.Write(raw); err != nil {
-				cleanup()
-				return err
-			}
+		w, err := zw.CreateHeader(&zip.FileHeader{
+			Name:   name,
+			Method: zip.Store,
+		})
+		if err != nil {
+			cleanup()
+			return err
+		}
+		if _, err := w.Write(raw); err != nil {
+			cleanup()
+			return err
 		}
 	}
 	if err := zw.Close(); err != nil {
@@ -180,49 +151,58 @@ func stageViaGoZip(cbzPath, scratchRoot string) error {
 	return nil
 }
 
-// stageViaOSZip copies the existing .cbz to a tmp file, appends the
-// scratch chapters via the OS `zip` command (which writes correct
-// zip64 metadata), verifies, and atomically renames. The OS zip
-// binary ships with macOS and is standard on every supported Linux
-// distro; if it's missing the user gets a clear error message.
+// stageViaOSZip copies the existing .cbz to a tmp file, deletes the
+// entries the scratch pages replace under a different name, appends
+// the scratch chapters via the OS `zip` command (which writes correct
+// zip64 metadata), verifies, and atomically renames. Every edit is
+// made to the tmp copy, so a failure leaves cbzPath untouched. The OS
+// zip binary ships with macOS and is standard on every supported
+// Linux distro; if it's missing the user gets a clear error message.
 func stageViaOSZip(cbzPath, scratchRoot string) error {
 	tmpPath := cbzPath + ".tmp"
 
 	if err := copyFile(cbzPath, tmpPath); err != nil {
+		os.Remove(tmpPath)
 		return fmt.Errorf("copy existing: %w", err)
 	}
 
-	chapters, err := readMarkedChapters(scratchRoot)
+	scratch, err := readScratchEntries(scratchRoot)
 	if err != nil {
 		os.Remove(tmpPath)
 		return err
 	}
-	sort.Strings(chapters)
 
-	var files []string
-	for _, ch := range chapters {
-		chDir := filepath.Join(scratchRoot, ch)
-		ents, err := os.ReadDir(chDir)
-		if err != nil {
+	// Same-named entries are freshened by the add step below; only
+	// same-stem entries under another name (001.jpg for a new
+	// 001.avif) need deleting first. Reading the listing with Go is
+	// safe at zip64 sizes; only Go's raw-copy writer is not.
+	stale, err := staleEntries(tmpPath, scratch)
+	if err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("list existing: %w", err)
+	}
+	// zip -d exits 12 when nothing matches, so it runs only when
+	// there is something to delete. -nw stops zip reading the names
+	// as wildcard patterns.
+	if len(stale) > 0 {
+		args := append([]string{"-nw", "-d", tmpPath, "--"}, stale...)
+		if out, err := exec.Command("zip", args...).CombinedOutput(); err != nil {
 			os.Remove(tmpPath)
-			return err
-		}
-		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
-		for _, e := range ents {
-			if e.Name() == ".ok" || e.IsDir() {
-				continue
-			}
-			files = append(files, filepath.Join(ch, e.Name()))
+			return fmt.Errorf("os zip delete: %w: %s", err, out)
 		}
 	}
 
-	if len(files) > 0 {
+	if len(scratch.names) > 0 {
+		files := make([]string, len(scratch.names))
+		for i, name := range scratch.names {
+			files[i] = filepath.FromSlash(name)
+		}
 		args := append([]string{"-X", "-0", tmpPath}, files...)
 		cmd := exec.Command("zip", args...)
 		cmd.Dir = scratchRoot
 		if out, err := cmd.CombinedOutput(); err != nil {
 			os.Remove(tmpPath)
-			return fmt.Errorf("os zip (%s): %w: %s", "zip "+args[0], err, out)
+			return fmt.Errorf("os zip add: %w: %s", err, out)
 		}
 	}
 
@@ -236,6 +216,82 @@ func stageViaOSZip(cbzPath, scratchRoot string) error {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
+}
+
+// scratchEntries is what the .ok-marked scratch chapters will write
+// into the archive.
+type scratchEntries struct {
+	// names holds the zip entry names (chap-XXXX/<file>), sorted by
+	// chapter and then file name.
+	names []string
+	set   map[string]bool
+	stems map[string]bool
+}
+
+// replaces reports whether an existing archive entry is superseded
+// by a scratch page: either the same name, or the same chapter and
+// stem under another extension. Replacing by stem is what lets a
+// converted 001.avif or zzz-comments.avif take the place of an older
+// 001.jpg or zzz-comments.png instead of sitting beside it as a
+// second page.
+func (s scratchEntries) replaces(name string) bool {
+	return s.set[name] || s.stems[entryStem(name)]
+}
+
+// entryStem strips the extension from a zip entry name's last
+// element, keeping its directory: chap-0001/001.jpg becomes
+// chap-0001/001. A dotfile keeps its whole name.
+func entryStem(name string) string {
+	dir, base := path.Split(name)
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		stem = base
+	}
+	return dir + stem
+}
+
+func readScratchEntries(scratchRoot string) (scratchEntries, error) {
+	out := scratchEntries{set: map[string]bool{}, stems: map[string]bool{}}
+	chapters, err := readMarkedChapters(scratchRoot)
+	if err != nil {
+		return out, err
+	}
+	sort.Strings(chapters)
+	for _, ch := range chapters {
+		ents, err := os.ReadDir(filepath.Join(scratchRoot, ch))
+		if err != nil {
+			return out, err
+		}
+		// os.ReadDir sorts by file name, giving a stable order
+		// inside each chapter.
+		for _, e := range ents {
+			if e.Name() == ".ok" || e.IsDir() {
+				continue
+			}
+			name := ch + "/" + e.Name()
+			out.names = append(out.names, name)
+			out.set[name] = true
+			out.stems[entryStem(name)] = true
+		}
+	}
+	return out, nil
+}
+
+// staleEntries lists the entries of the archive at p that a scratch
+// page replaces under a different name.
+func staleEntries(p string, scratch scratchEntries) ([]string, error) {
+	zr, err := zip.OpenReader(p)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	var stale []string
+	for _, f := range zr.File {
+		if scratch.replaces(f.Name) && !scratch.set[f.Name] {
+			stale = append(stale, f.Name)
+		}
+	}
+	return stale, nil
 }
 
 func copyFile(src, dst string) error {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anhpham/downloader/internal/fetcher"
+	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/registry"
 	"github.com/anhpham/downloader/internal/site"
 )
@@ -146,11 +147,12 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		case err == nil:
 			out.Status = "ok"
 			o.Registry.Touch(name, now())
-		case errors.Is(err, fetcher.ErrCloudflareExpired):
+		case errors.Is(err, fetcher.ErrCloudflareExpired), errors.Is(err, pageformat.ErrEncoderMissing):
+			// Every later manga would fail the same way.
 			out.Status, out.Err = "failed", err
 			res.Outcomes = append(res.Outcomes, out)
 			if serr := o.Registry.Save(); serr != nil {
-				o.logf("save registry after cloudflare abort: %v", serr)
+				o.logf("save registry after abort: %v", serr)
 			}
 			return res, err
 		case errors.Is(err, ErrNoArchive):

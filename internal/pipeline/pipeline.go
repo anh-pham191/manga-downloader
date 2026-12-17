@@ -18,6 +18,7 @@ import (
 	"github.com/anhpham/downloader/internal/downloader"
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/layout"
+	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/site"
 )
 
@@ -124,13 +125,27 @@ func RunResult(ctx context.Context, opts Opts) (Result, error) {
 		return res, nil
 	}
 
+	// Fail once, before downloading any pages, rather than once per chapter.
+	if err := pageformat.CheckEncoder(); err != nil {
+		return res, fmt.Errorf("check encoder: %w", err)
+	}
+
 	scratchRoot := filepath.Join(opts.Root, "."+opts.Name+".scratch")
 	if err := os.MkdirAll(scratchRoot, 0o755); err != nil {
 		return res, err
 	}
 
-	failed, missing := runTasks(ctx, tasks, scratchRoot, opts)
+	failed, missing, converted := runTasks(ctx, tasks, scratchRoot, opts)
 	res.MissingImages = missing
+	// StageAndRename takes every .ok chapter in scratch, including any an
+	// older binary finished but never staged, so convert those here too.
+	// Chapters runTasks has just converted are skipped: converting them
+	// again would retry, and log twice, any page the encoder rejected.
+	leftover, err := convertMarked(ctx, scratchRoot, converted, opts)
+	if err != nil {
+		return Result{}, fmt.Errorf("convert: %w", err)
+	}
+	res.MissingImages += leftover
 	if len(failed) > 0 && opts.Logger != nil {
 		opts.Logger.Printf("warning: %d chapter task(s) failed; staging the remainder", len(failed))
 		for _, f := range failed {
@@ -177,7 +192,14 @@ type TaskFailure struct {
 // returns the list of failures (empty on full success). Individual
 // task errors are NEVER fatal — partial progress is preserved via
 // `.ok` markers and the caller decides whether to stage what's done.
-func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) (failures []TaskFailure, missing int) {
+//
+// opts.Concurrency bounds fetching only. A chapter gives up its fetch
+// slot before its pages are encoded, so the next chapter downloads
+// while this one encodes (pageformat bounds encoding process-wide).
+// That keeps update-all inside one Cloudflare token's lifetime.
+//
+// converted holds the folders that finished, and were converted, here.
+func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) (failures []TaskFailure, missing int, converted map[string]bool) {
 	concurrency := opts.Concurrency
 	if concurrency < 1 {
 		concurrency = 1
@@ -185,6 +207,7 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	converted = map[string]bool{}
 
 	for _, t := range tasks {
 		t := t
@@ -195,24 +218,33 @@ func runTasks(ctx context.Context, tasks []Task, scratchRoot string, opts Opts) 
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			n, err := executeTask(ctx, t, scratchRoot, opts)
+			var once sync.Once
+			release := func() { once.Do(func() { <-sem }) }
+			defer release()
+			n, err := executeTask(ctx, t, scratchRoot, opts, release)
 			mu.Lock()
 			missing += n
 			if err != nil {
 				failures = append(failures, TaskFailure{Folder: t.Folder, Err: err})
+			} else {
+				converted[t.Folder] = true
 			}
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
-	return failures, missing
+	return failures, missing, converted
 }
 
-// executeTask downloads one chapter into the scratch dir. It returns
-// the number of images that were replaced by placeholder pages (the
-// chapter still counts as complete) alongside any fatal error.
-func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts) (int, error) {
+// executeTask downloads one chapter into the scratch dir and converts
+// its pages to AVIF. fetchDone is called once nothing more will be
+// fetched, before encoding starts. It returns the number of pages
+// replaced by notice pages, whether the fetch failed or the bytes could
+// not be encoded (the chapter still counts as complete), alongside any
+// fatal error. When every image page is a notice the chapter page itself
+// is broken (a CDN answering every image with HTML, say), so the task
+// fails without .ok and the next run retries it.
+func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fetchDone func()) (int, error) {
 	chDir := filepath.Join(scratchRoot, t.Folder)
 	if err := os.RemoveAll(chDir); err != nil {
 		return 0, err
@@ -221,7 +253,10 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts) (in
 		return 0, err
 	}
 
-	missing := 0
+	var (
+		missing    int
+		imagePages int
+	)
 	if t.Kind == Both {
 		ch := site.Chapter{Number: t.Number, URL: t.URL}
 		miss, err := downloader.FetchChapterImages(ctx, ch, chDir, opts.Fetcher)
@@ -229,6 +264,10 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts) (in
 			return 0, fmt.Errorf("fetch images %s: %w", t.Folder, err)
 		}
 		missing = len(miss)
+		imagePages, err = countImagePages(chDir)
+		if err != nil {
+			return 0, err
+		}
 		if opts.Logger != nil {
 			for _, m := range miss {
 				opts.Logger.Printf("warning: %s image %d missing, placeholder written: %s: %v", t.Folder, m.Index, m.URL, m.Err)
@@ -241,7 +280,9 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts) (in
 		return 0, fmt.Errorf("scrape %s: %w", t.Folder, err)
 	}
 	if len(cs) > 0 {
-		f, err := os.Create(filepath.Join(chDir, layout.CommentsFilename))
+		// Rendered as PNG under the legacy name; ConvertDir turns it into
+		// layout.CommentsFilename (zzz-comments.avif) with the pages.
+		f, err := os.Create(filepath.Join(chDir, layout.LegacyCommentsFilename))
 		if err != nil {
 			return 0, err
 		}
@@ -254,8 +295,94 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts) (in
 		}
 	}
 
+	fetchDone()
+
+	notices, err := convertChapter(ctx, t.Folder, chDir, opts)
+	if err != nil {
+		return 0, err
+	}
+	brokenImages := missing
+	for _, name := range notices {
+		if !layout.IsCommentsEntry(name) {
+			brokenImages++
+		}
+	}
+	if imagePages > 0 && brokenImages >= imagePages {
+		return 0, fmt.Errorf("%s: none of its %d images is readable", t.Folder, imagePages)
+	}
+	missing += len(notices)
+
 	// .ok marker LAST.
 	return missing, os.WriteFile(filepath.Join(chDir, ".ok"), nil, 0o644)
+}
+
+// countImagePages counts the image pages FetchChapterImages left in
+// chDir, placeholders included; the comments page is written later.
+func countImagePages(chDir string) (int, error) {
+	entries, err := os.ReadDir(chDir)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type().IsRegular() && !strings.HasPrefix(name, ".") && !strings.HasSuffix(name, ".part") {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// convertChapter turns every page in chDir into AVIF and logs the pages
+// that did not convert. It returns the names of the pages that became
+// notices; a page the encoder rejected keeps its original bytes and is
+// only logged.
+func convertChapter(ctx context.Context, folder, chDir string, opts Opts) ([]string, error) {
+	skipped, err := pageformat.ConvertDir(ctx, chDir)
+	if err != nil {
+		return nil, fmt.Errorf("convert pages %s: %w", folder, err)
+	}
+	var notices []string
+	for _, s := range skipped {
+		if !s.Kept {
+			notices = append(notices, s.Name)
+		}
+		if opts.Logger == nil {
+			continue
+		}
+		if s.Kept {
+			opts.Logger.Printf("warning: %s page %s kept in its original format: %v", folder, s.Name, s.Err)
+		} else {
+			opts.Logger.Printf("warning: %s page %s could not be converted, notice written: %v", folder, s.Name, s.Err)
+		}
+	}
+	return notices, nil
+}
+
+// convertMarked runs convertChapter over every .ok-marked chapter in
+// scratchRoot except those in skip, and returns how many pages became
+// notices.
+func convertMarked(ctx context.Context, scratchRoot string, skip map[string]bool, opts Opts) (int, error) {
+	entries, err := os.ReadDir(scratchRoot)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, e := range entries {
+		if !e.IsDir() || skip[e.Name()] {
+			continue
+		}
+		chDir := filepath.Join(scratchRoot, e.Name())
+		if _, err := os.Stat(filepath.Join(chDir, ".ok")); err != nil {
+			continue
+		}
+		notices, err := convertChapter(ctx, e.Name(), chDir, opts)
+		if err != nil {
+			return 0, err
+		}
+		total += len(notices)
+	}
+	return total, nil
 }
 
 func filterRange(in []site.Chapter, from, to int) []site.Chapter {
