@@ -15,8 +15,8 @@ import (
 )
 
 // slugNumberRE takes the number at the end of a chapter slug:
-// `tap-12`, `tap-12-5` and `tap-12.5`.
-var slugNumberRE = regexp.MustCompile(`(?:^|[^0-9])([0-9]+)(?:[.-]([0-9]+))?$`)
+// `tap-12`, `tap-12-5`, `tap-12_5` and `tap-12.5`.
+var slugNumberRE = regexp.MustCompile(`(?:^|[^0-9])([0-9]+)(?:[._-]([0-9]+))?$`)
 
 // driveHosts are the Google Drive hosts whose iframe holds a chapter PDF.
 var driveHosts = map[string]bool{
@@ -131,9 +131,11 @@ func numberByPosition(listed []listedChapter) []string {
 // theme's `img.wp-manga-chapter-img` tags are the pages; a page with
 // none of those (some sites wrap plain images in `div.page-box`) takes
 // every `<img>` in the reading content instead, in document order.
-// Drive iframes alongside theme page images, or no pages at all, are
-// an error rather than a guess (PLAN.md hazard H8: never succeed with
-// zero images).
+// Drive iframes alongside theme page images, or a page with no
+// `div.reading-content` at all, are an error rather than a guess
+// (PLAN.md hazard H8: never succeed with zero images). Reading content
+// with neither a Drive file nor images is a chapter the site has not
+// filled in yet: site.ErrEmptyChapter.
 func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(html)))
 	if err != nil {
@@ -144,6 +146,9 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 		return nil, fmt.Errorf("parse chapter url: %w", err)
 	}
 	content := doc.Find("div.reading-content")
+	if content.Length() == 0 {
+		return nil, fmt.Errorf("no reading content found at %s — selectors may need updating", chapterURL)
+	}
 
 	var pdfs []site.ImageRef
 	content.Find("iframe[src]").Each(func(_ int, s *goquery.Selection) {
@@ -172,7 +177,7 @@ func ParseChapterImages(html []byte, chapterURL string) ([]site.ImageRef, error)
 	case len(images) > 0:
 		return images, nil
 	default:
-		return nil, fmt.Errorf("no Drive file or page images found at %s — selectors may need updating", chapterURL)
+		return nil, fmt.Errorf("no Drive file or page images at %s: %w", chapterURL, site.ErrEmptyChapter)
 	}
 }
 
@@ -199,7 +204,8 @@ func pageImages(imgs *goquery.Selection, base *url.URL, chapterURL string) []sit
 // numberFromURL reads the chapter number from the last path segment
 // of a chapter URL, ignoring the query, fragment and trailing slash
 // (chapter links often carry `?style=list`). It returns the dotted
-// form layout expects: `tap-12-5` gives "12.5", `tap-007` gives "7".
+// form layout expects: `tap-12-5` and `tap-12_5` give "12.5", `tap-007`
+// gives "7".
 func numberFromURL(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {

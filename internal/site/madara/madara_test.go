@@ -93,6 +93,43 @@ func TestListChapters(t *testing.T) {
 	}
 }
 
+// A slug may separate the fractional part with an underscore: tap-5_1
+// is chapter 5.1, so it never collides with tap-1 and nothing is dropped.
+func TestListChaptersUnderscoreFraction(t *testing.T) {
+	chapters, folders, logs := listFolders(t, "chapters-underscore.html")
+	want := []struct{ number, folder, slug string }{
+		{"1", "chap-0001", "tap-1"},
+		{"2", "chap-0002", "tap-2"},
+		{"3", "chap-0003", "tap-3"},
+		{"4", "chap-0004", "tap-4"},
+		{"5", "chap-0005", "tap-5"},
+		{"5.1", "chap-0005-1", "tap-5_1"},
+		{"6", "chap-0006", "tap-6"},
+	}
+	if len(chapters) != len(want) {
+		t.Fatalf("got %d chapters, want %d: %#v", len(chapters), len(want), chapters)
+	}
+	for i, w := range want {
+		wantURL := "https://example.com/manga/sample-manga/" + w.slug + "/"
+		if chapters[i].Number != w.number || folders[i] != w.folder || chapters[i].URL != wantURL {
+			t.Errorf("chapter %d = %s %s %s, want %s %s %s", i, chapters[i].Number, folders[i], chapters[i].URL, w.number, w.folder, wantURL)
+		}
+	}
+	if strings.Contains(logs, "skipped") || strings.Contains(logs, "numbered by position") {
+		t.Errorf("no chapter should be dropped or numbered by position:\n%s", logs)
+	}
+}
+
+// Two links with one number still keep the first (newest) and log the
+// other, naming both.
+func TestListChaptersLogsNumberClash(t *testing.T) {
+	_, _, logs := listFolders(t, "chapters.html")
+	line := "skipped chapter https://example.com/manga/sample-manga/chap-12/: number 12 is already taken by https://example.com/manga/sample-manga/tap-12/?style=list"
+	if !strings.Contains(logs, line) {
+		t.Errorf("log lacks %q:\n%s", line, logs)
+	}
+}
+
 // listFolders runs ListChapters over fixture and returns each chapter's
 // number, its layout folder, and the log.
 func listFolders(t *testing.T, fixture string) ([]site.Chapter, []string, string) {
@@ -237,6 +274,7 @@ func TestChapterNumbersFitLayout(t *testing.T) {
 		{"https://example.com/manga/sample-manga/tap-12/?style=paged", "12", "chap-0012"},
 		{"https://example.com/manga/sample-manga/tap-007", "7", "chap-0007"},
 		{"https://example.com/manga/sample-manga/chapter-3/#comments", "3", "chap-0003"},
+		{"https://example.com/manga/sample-manga/tap-5_1/", "5.1", "chap-0005-1"},
 	}
 	for _, tc := range cases {
 		got, ok := numberFromURL(tc.href)
@@ -353,13 +391,35 @@ func TestChapterImagesPageBoxLayout(t *testing.T) {
 }
 
 func TestChapterImagesRejectsUnusablePages(t *testing.T) {
-	for _, fixture := range []string{"chapter-empty.html", "chapter-mixed.html"} {
+	for _, fixture := range []string{"chapter-mixed.html", "chapter-no-reading-content.html"} {
 		t.Run(fixture, func(t *testing.T) {
 			s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
 			ch := site.Chapter{Number: "3", URL: "https://example.com/manga/sample-manga/tap-3/"}
 			refs, err := s.ChapterImages(context.Background(), ch)
 			if err == nil {
 				t.Fatalf("want an error, got refs %#v", refs)
+			}
+			if !strings.Contains(err.Error(), ch.URL) {
+				t.Errorf("error %q does not name the chapter URL", err)
+			}
+			if errors.Is(err, site.ErrEmptyChapter) {
+				t.Errorf("err = %v, must not read as an empty chapter", err)
+			}
+		})
+	}
+}
+
+// A chapter page whose reading content holds neither a Drive file nor
+// page images (only a line of text, or a non-Drive embed) is published
+// but empty: ErrEmptyChapter, so the run skips it instead of failing.
+func TestChapterImagesEmptyChapter(t *testing.T) {
+	for _, fixture := range []string{"chapter-text-only.html", "chapter-empty.html"} {
+		t.Run(fixture, func(t *testing.T) {
+			s := &Site{Fetcher: &fakeFetcher{body: loadFixture(t, fixture)}}
+			ch := site.Chapter{Number: "5.1", URL: "https://example.com/manga/sample-manga/tap-5_1/"}
+			refs, err := s.ChapterImages(context.Background(), ch)
+			if !errors.Is(err, site.ErrEmptyChapter) {
+				t.Fatalf("err = %v, refs %#v; want ErrEmptyChapter", err, refs)
 			}
 			if !strings.Contains(err.Error(), ch.URL) {
 				t.Errorf("error %q does not name the chapter URL", err)

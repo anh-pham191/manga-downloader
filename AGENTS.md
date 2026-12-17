@@ -49,6 +49,12 @@ Read the folder's instructions file before editing there.
   notice), and counts towards "every image failing": a chapter whose
   image pages are all fetch misses or notices fails without `.ok`
   (`pipeline.executeTask`).
+- **An empty chapter is skipped, not failed.** An adapter returns
+  `site.ErrEmptyChapter` when a chapter page is there but holds no
+  pages yet. `pipeline.runTasks` logs it, writes no `.ok`, stages
+  nothing and counts it in `Result.Empty`; it does not count towards
+  `Failed`, so the run (and `update-all`, and the MCP sync tools) still
+  succeed, and the next run retries it.
 - **Every page is stored as AVIF.** `pipeline.executeTask` fetches the
   chapter, gives up its fetch slot, then runs `pageformat.ConvertDir`
   before writing `.ok`. `RunResult` checks for `avifenc` once before downloading

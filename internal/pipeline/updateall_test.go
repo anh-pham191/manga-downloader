@@ -344,3 +344,24 @@ func TestUpdateAll_AllFinishedIsNoop(t *testing.T) {
 		t.Fatalf("res=%+v err=%v calls=%v", res, err, s.calls)
 	}
 }
+
+// A run whose only problem is empty chapters is ok, and its empty
+// count reaches the outcome.
+func TestUpdateAll_EmptyChaptersAreOk(t *testing.T) {
+	reg := newReg(t, map[string]string{"A": "https://old.example/truyen-tranh/a-1"})
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
+		Root:     reg.Root(),
+		Registry: reg,
+		Resolve:  sourceOnly(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}),
+		Fetcher:  nopFetcher{},
+		Runner: func(context.Context, Opts) (Result, error) {
+			return Result{NewChapters: 1, Empty: 2}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := res.Outcomes[0]; o.Status != "ok" || o.Empty != 2 || o.NewChapters != 1 {
+		t.Fatalf("outcome %+v, want ok with Empty 2", o)
+	}
+}

@@ -126,6 +126,15 @@ func TestRunFinish_UnknownNameFails(t *testing.T) {
 	}
 }
 
+func TestFormatSummary_EmptyChaptersCountedNotFailed(t *testing.T) {
+	s := formatSummary(pipeline.UpdateAllResult{Outcomes: []pipeline.MangaOutcome{
+		{Name: "Sample Manga", NewChapters: 1, Empty: 2, Status: "ok"},
+	}})
+	if !strings.Contains(s, "empty chapters: 2") || !strings.Contains(s, "failed: 0") {
+		t.Fatalf("summary:\n%s", s)
+	}
+}
+
 func TestFormatSummary_FinishedNotCountedAsFailure(t *testing.T) {
 	s := formatSummary(pipeline.UpdateAllResult{Outcomes: []pipeline.MangaOutcome{
 		{Name: "Slam Dunk", Status: "finished"},

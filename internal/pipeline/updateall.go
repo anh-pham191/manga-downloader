@@ -37,6 +37,7 @@ type MangaOutcome struct {
 	Name          string
 	NewChapters   int
 	MissingImages int
+	Empty         int    // chapters skipped because the site has no pages for them yet
 	Status        string // "ok", "no-archive", "busy", "failed", "finished"
 	Err           error
 }
@@ -118,6 +119,7 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		})
 		out.NewChapters = r.NewChapters
 		out.MissingImages = r.MissingImages
+		out.Empty = r.Empty
 		switch {
 		case err == nil:
 			out.Status = "ok"

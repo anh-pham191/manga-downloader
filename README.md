@@ -211,6 +211,11 @@ a placeholder page ("Image N missing", with the host and reason) in
 that slot and archives the chapter as complete. The run log and the
 `update-all` summary report how many placeholders were written.
 
+A chapter the site lists but has not filled in yet (its page holds no
+images or PDF) is skipped with a warning, not failed: nothing is
+archived for it, the run still exits `0`, and the next run tries it
+again. The `update-all` summary counts these as empty chapters.
+
 Exit codes:
 
 - `0` — every chapter downloaded

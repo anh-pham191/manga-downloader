@@ -14,7 +14,8 @@ selectors. Does not download Drive files or split PDFs: it returns a
   already sends `X-Requested-With`; `fetcher` needs no change.
 - Chapter numbers come from the last path segment of the chapter URL
   (query, fragment and trailing slash removed), in the dotted form
-  `layout` expects: `tap-12-5` is `"12.5"`, never `"12-5"`.
+  `layout` expects: `tap-12-5` and `tap-12_5` are `"12.5"`, never
+  `"12-5"`.
 - No chapter is silently dropped. A slug with no number is numbered by
   position, counted from the oldest (the AJAX list is newest first):
   `"1".."N"` when no slug in the title has a number, `"0.K"` when some
@@ -25,8 +26,11 @@ selectors. Does not download Drive files or split PDFs: it returns a
 - One number, one chapter: duplicate URLs are dropped, and when two
   URLs share a number the first in list order (newest upload) wins and
   the other is logged. Two chapters must never map to one folder.
-- A chapter page gives Drive PDF refs or page images, never both and
-  never none; either other case is an error naming the chapter.
+- A chapter page gives Drive PDF refs or page images, never both.
+  Both, or no `div.reading-content` at all, is an error naming the
+  chapter. Reading content with neither (a line of text, a non-Drive
+  embed) is `site.ErrEmptyChapter`: the site has not filled the chapter
+  in yet, and the pipeline skips it until it has.
 - Drive iframes are checked first. Page images are the
   `img.wp-manga-chapter-img` tags when there are any; otherwise every
   `<img>` inside `div.reading-content` (the `div.page-box` layout), in
