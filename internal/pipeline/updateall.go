@@ -5,30 +5,55 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"time"
 
 	"github.com/anhpham/downloader/internal/fetcher"
 	"github.com/anhpham/downloader/internal/pageformat"
+	"github.com/anhpham/downloader/internal/pdfpages"
 	"github.com/anhpham/downloader/internal/registry"
 	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
-var ErrDomainMoved = errors.New("source host unreachable; domain may have moved")
+// ErrDomainMoved is a group's stop cause when its host is unreachable
+// and no usable new host was given.
+var ErrDomainMoved = errors.New("host unreachable; domain may have moved")
+
+// ErrUserAgentConflict is a group's stop cause when its token needs a
+// different User-Agent from the one an earlier group in the run settled
+// on. The cookie file holds one User-Agent, so the two cannot run
+// together.
+var ErrUserAgentConflict = errors.New("tokens from different Chrome versions — run with --kind")
+
+// UserAgentHealer repairs the User-Agent a cf_clearance token is bound
+// to (fetcher.HTTPFetcher).
+type UserAgentHealer interface {
+	HealUserAgent(ctx context.Context, probeURL string) (ua string, changed bool, err error)
+	UserAgent() string
+	SetUserAgent(ua string)
+}
 
 type UpdateAllOpts struct {
 	Root     string
 	Registry *registry.Registry
-	// Resolve gives the adapter an entry runs with; the preflight probes
-	// the first source entry through it too. nil means siteresolve.For
-	// on the entry's kind, with Fetcher and Logger.
+	// Kinds limits the run to entries of these kinds; nil runs every
+	// kind. The empty kind is the original source.
+	Kinds []siteresolve.Kind
+	// Resolve gives the adapter an entry runs with; each group's probe
+	// uses it too. nil means siteresolve.For on the entry's kind, with
+	// Fetcher and Logger.
 	Resolve     func(registry.Entry) (siteresolve.Adapter, error)
 	Fetcher     fetcher.Fetcher
 	Concurrency int
 	Logger      *log.Logger
-	// AskDomain is called when preflight classifies the failure as
-	// host-unreachable. Return the new host, or "" to abort. nil → abort.
-	AskDomain func(oldHost string, cause error) string
+	// Healer repairs the User-Agent once per cookie group before any
+	// entry runs; nil skips the repair. OnUserAgentHealed hears each
+	// change it keeps, so the caller can save it.
+	Healer            UserAgentHealer
+	OnUserAgentHealed func(ua string)
+	// AskDomain is called when a group's probe finds its host
+	// unreachable. Return the new host, or "" to stop the group.
+	// nil stops it.
+	AskDomain func(kind siteresolve.Kind, oldHost string, cause error) string
 	Now       func() time.Time
 	Runner    func(ctx context.Context, opts Opts) (Result, error)
 }
@@ -38,14 +63,32 @@ type MangaOutcome struct {
 	NewChapters   int
 	MissingImages int
 	Empty         int    // chapters skipped because the site has no pages for them yet
-	Status        string // "ok", "no-archive", "busy", "failed", "finished"
+	Status        string // "ok", "no-archive", "busy", "failed", "stopped", "finished"
 	Err           error
 }
 
+// StoppedGroup is a (kind, host) group whose remaining entries did not
+// run. Host is "" when the cause stops the whole kind (missing tools).
+// NewHost is the domain-move candidate that answered 403: it needs its
+// own token before the registry is moved onto it.
+type StoppedGroup struct {
+	Kind    siteresolve.Kind
+	Host    string
+	Cause   error
+	NewHost string
+}
+
+// MovedHost records a domain move: entries of Kind on From now point
+// at To.
+type MovedHost struct {
+	Kind     siteresolve.Kind
+	From, To string
+}
+
 type UpdateAllResult struct {
-	Outcomes    []MangaOutcome
-	DomainMoved bool
-	NewHost     string
+	Outcomes []MangaOutcome
+	Stopped  []StoppedGroup
+	Moved    []MovedHost
 }
 
 func (o *UpdateAllOpts) logf(format string, args ...any) {
@@ -54,21 +97,20 @@ func (o *UpdateAllOpts) logf(format string, args ...any) {
 	}
 }
 
-// UpdateAll runs Resume for every registered manga, after a preflight
-// that separates "Cloudflare token expired" from "site moved domains".
-// The preflight probes the first active source entry, and a domain move
-// rewrites the host of every source entry, leaving other kinds alone;
-// with no source entry there is no preflight.
+// UpdateAll runs Resume for every registered manga of o.Kinds. Before
+// any entry runs, each (kind, host) group whose kind uses the cookie
+// gets a User-Agent repair and a probe of its first active entry, which
+// separates "token expired" from "host moved". A problem stops only its
+// group; only a missing encoder ends the whole run with an error.
 func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 	var res UpdateAllResult
-	names := o.Registry.Names()
+	names := o.namesInRun(o.Registry.Names())
 	if len(names) == 0 {
 		return res, nil
 	}
 	// Finished series are never probed; if nothing is active, report
 	// them and stop before touching the network.
-	active := o.Registry.ActiveNames()
-	if len(active) == 0 {
+	if len(o.namesInRun(o.Registry.ActiveNames())) == 0 {
 		for _, name := range names {
 			res.Outcomes = append(res.Outcomes, MangaOutcome{Name: name, Status: "finished"})
 		}
@@ -83,13 +125,11 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		runner = RunResult
 	}
 
-	if probe, ok := FirstSourceEntry(o.Registry); ok {
-		if err := o.preflight(ctx, probe, &res); err != nil {
-			return res, err
-		}
+	g := &groupRun{o: &o, res: &res, adapters: map[string]adapterResult{}}
+	if err := g.prepare(ctx); err != nil {
+		return res, err
 	}
 
-	// --- main loop ---------------------------------------------------
 	for _, name := range names {
 		e, _ := o.Registry.Get(name)
 		out := MangaOutcome{Name: name}
@@ -98,7 +138,12 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 			res.Outcomes = append(res.Outcomes, out)
 			continue
 		}
-		adapter, err := o.adapterFor(e)
+		if g.stopped(e) {
+			out.Status = "stopped"
+			res.Outcomes = append(res.Outcomes, out)
+			continue
+		}
+		adapter, err := g.adapterFor(name, e)
 		if err != nil {
 			out.Status, out.Err = "failed", err
 			o.logf("%s: %s: %v", name, out.Status, err)
@@ -125,14 +170,17 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 		case err == nil:
 			out.Status = "ok"
 			o.Registry.Touch(name, now())
-		case abortsRun(adapter, err):
-			// Every later manga would fail the same way.
+		case errors.Is(err, pageformat.ErrEncoderMissing):
+			// Every later manga, of every kind, would fail the same way.
 			out.Status, out.Err = "failed", err
 			res.Outcomes = append(res.Outcomes, out)
 			if serr := o.Registry.Save(); serr != nil {
 				o.logf("save registry after abort: %v", serr)
 			}
 			return res, err
+		case stopsGroup(adapter, err):
+			out.Status, out.Err = "failed", err
+			g.stopAfterRun(e, err)
 		case errors.Is(err, ErrNoArchive):
 			out.Status, out.Err = "no-archive", err
 		case errors.Is(err, ErrAnotherInstance):
@@ -149,105 +197,37 @@ func UpdateAll(ctx context.Context, o UpdateAllOpts) (UpdateAllResult, error) {
 	return res, nil
 }
 
-// FirstSourceEntry names the first active registry entry on the
-// original source site: the entry the User-Agent and domain-move
-// probes use. ok is false when there is none.
-func FirstSourceEntry(reg *registry.Registry) (name string, ok bool) {
-	for _, n := range reg.ActiveNames() {
-		if e, _ := reg.Get(n); isSourceEntry(e) {
-			return n, true
-		}
-	}
-	return "", false
-}
-
-// abortsRun reports whether err, from the entry run with adapter, would
-// fail every later entry too. A missing encoder always does. A 403 does
-// only on the source site, which the Cloudflare cookie is for; on any
-// other site it is that site's own refusal, which no cookie fixes, so
-// only that entry fails. A missing extra tool (pdfpages.ErrToolsMissing)
-// never stops the source entries, so it fails only its own entries.
-func abortsRun(adapter siteresolve.Adapter, err error) bool {
-	if errors.Is(err, pageformat.ErrEncoderMissing) {
+// stopsGroup reports whether err, from an entry run with adapter, would
+// fail the rest of its group too: a 403 on a kind that uses the cookie
+// (that host's token), or missing extra tools (every entry of the kind).
+// A missing encoder is not here: it ends the whole run.
+func stopsGroup(adapter siteresolve.Adapter, err error) bool {
+	if errors.Is(err, pdfpages.ErrToolsMissing) {
 		return true
 	}
-	return errors.Is(err, fetcher.ErrCloudflareExpired) && siteresolve.IsSource(adapter.Kind)
+	return errors.Is(err, fetcher.ErrCloudflareExpired) && usesCookie(adapter)
 }
 
-// adapterFor gives the adapter an entry runs with: o.Resolve's, or by
-// default siteresolve's adapter for the entry's kind.
-func (o *UpdateAllOpts) adapterFor(e registry.Entry) (siteresolve.Adapter, error) {
-	if o.Resolve != nil {
-		return o.Resolve(e)
+// usesCookie reports whether adapter's pages need a cf_clearance token:
+// every kind whose 403 is not always a refusal.
+func usesCookie(adapter siteresolve.Adapter) bool {
+	return adapter.Forbidden != siteresolve.ForbiddenRefusal
+}
+
+// namesInRun keeps the names whose entry is of a kind in o.Kinds.
+func (o *UpdateAllOpts) namesInRun(names []string) []string {
+	if len(o.Kinds) == 0 {
+		return names
 	}
-	return siteresolve.For(siteresolve.Kind(e.Kind), o.Fetcher, o.Logger)
-}
-
-// isSourceEntry reports whether e is on the original source site.
-func isSourceEntry(e registry.Entry) bool {
-	return siteresolve.IsSource(siteresolve.Kind(e.Kind))
-}
-
-// preflight probes the source entry probe, separating a Cloudflare
-// expiry (fatal) from an unreachable host (ask for a new domain and
-// rewrite every source entry onto it).
-func (o *UpdateAllOpts) preflight(ctx context.Context, probe string, res *UpdateAllResult) error {
-	first, _ := o.Registry.Get(probe)
-	adapter, err := o.adapterFor(first)
-	if err != nil {
-		return fmt.Errorf("source site adapter: %w", err)
-	}
-	src := adapter.Site
-	if _, err := src.ListChapters(ctx, first.URL); err != nil {
-		switch fetcher.Classify(err) {
-		case fetcher.KindCloudflare:
-			return err
-		case fetcher.KindHostUnreachable:
-			oldHost := hostOf(first.URL)
-			o.logf("preflight: %s unreachable: %v", oldHost, err)
-			if o.AskDomain == nil {
-				return fmt.Errorf("%w: %v", ErrDomainMoved, err)
+	var out []string
+	for _, n := range names {
+		e, _ := o.Registry.Get(n)
+		for _, k := range o.Kinds {
+			if kindOf(e) == normKind(k) {
+				out = append(out, n)
+				break
 			}
-			newHost := o.AskDomain(oldHost, err)
-			if newHost == "" {
-				return fmt.Errorf("%w: %v", ErrDomainMoved, err)
-			}
-			candidate, cerr := registry.SwapHost(first.URL, newHost)
-			if cerr != nil {
-				return fmt.Errorf("%w: %v", ErrDomainMoved, cerr)
-			}
-			if _, verr := src.ListChapters(ctx, candidate); verr != nil {
-				if fetcher.Classify(verr) == fetcher.KindCloudflare {
-					return verr
-				}
-				return fmt.Errorf("%w: new host %s also failed: %v", ErrDomainMoved, newHost, verr)
-			}
-			if _, rerr := o.Registry.RewriteHostWhere(newHost, isSourceEntry); rerr != nil {
-				return rerr
-			}
-			if serr := o.Registry.Save(); serr != nil {
-				return fmt.Errorf("save registry after host rewrite: %w", serr)
-			}
-			res.DomainMoved, res.NewHost = true, hostOf(candidate)
-			o.logf("registry rewritten to host %s", res.NewHost)
-		default:
-			// Deliberate deviation from spec §3 step 2: the spec's preflight
-			// retries up to 3 registry entries before giving up. We don't,
-			// because a non-transport, non-Cloudflare error can never trigger
-			// a domain prompt here (only KindHostUnreachable does), so there
-			// is nothing a retry loop would accomplish beyond what the
-			// per-manga loop in UpdateAll already does for every entry. Fall
-			// through and let it record this one.
-			o.logf("preflight: %s: %v", probe, err)
 		}
 	}
-	return nil
-}
-
-func hostOf(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	return u.Host
+	return out
 }

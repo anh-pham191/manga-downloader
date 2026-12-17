@@ -215,11 +215,22 @@ func archiveNames(root string) ([]string, error) {
 	return names, nil
 }
 
+// sourceSiteURL is the URL of the first registered entry on the
+// original source site, finished or not, or "" when there is none.
+func sourceSiteURL(reg *registry.Registry) string {
+	for _, n := range reg.Names() {
+		if e, _ := reg.Get(n); siteresolve.IsSource(siteresolve.Kind(e.Kind)) {
+			return e.URL
+		}
+	}
+	return ""
+}
+
 func runDiscover(args []string) int {
 	fs := flag.NewFlagSet("discover", flag.ExitOnError)
 	out := fs.String("out", defaultOutDir(), "root directory for .cbz archives")
 	cookiesPath := fs.String("cookies", defaultCookiesPath(), "path to cookie JSON")
-	base := fs.String("site", "https://truyenqqko.com/", "any URL on the source site (used to derive the host)")
+	base := fs.String("site", "", "any URL on the source site, e.g. https://example.com/ (default: a registered source entry's)")
 	fs.Parse(args) //nolint:errcheck
 
 	reg, err := registry.Load(*out)
@@ -241,6 +252,13 @@ func runDiscover(args []string) int {
 	if len(missing) == 0 {
 		fmt.Println("every archive is already registered")
 		return 0
+	}
+	if *base == "" {
+		*base = sourceSiteURL(reg)
+		if *base == "" {
+			fmt.Fprintln(os.Stderr, "no source entry is registered to search on; pass --site <any URL on the source site>")
+			return 2
+		}
 	}
 
 	cf, err := fetcher.LoadCookieFile(*cookiesPath)

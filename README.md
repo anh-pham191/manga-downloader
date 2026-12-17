@@ -185,27 +185,37 @@ The downloader remembers where each archive came from in
 
     downloader list                  # what is registered, and when it last synced
     downloader update-all            # resume every registered manga (new chapters only)
+    downloader update-all --kind comicservice   # …only one kind of site (comma-separate several)
     downloader register "Name" URL   # add or fix one entry by hand (kind of site detected from the page)
     downloader register --kind madara "Name" URL   # …or set the kind yourself, with no request
     downloader discover              # for archives with no entry: search the site and print candidate URLs
     downloader finish "Name"         # completed series: update-all skips it (no network request)
     downloader unfinish "Name"       # series resumed: poll it again
 
-If the source site changes domain, `update-all` detects that the old
-host is unreachable (DNS / connection / TLS failure, **not** a
-Cloudflare 403) and asks for the new host, then rewrites the host of
-every entry on the original source site (Madara entries are left alone). Non-interactive:
-`downloader update-all --domain newhost.com`. Only entries on the
-original source site are probed; Madara entries never trigger the
-prompt.
+`update-all` works one site at a time: entries of one kind on one host
+form a group. Before downloading, each group on a Cloudflare site gets
+its User-Agent checked and its first entry probed. A problem stops only
+that group, the run prints what to do for each stopped group (for an
+expired token, the `downloader set-token <host> <value>` to run), and
+the exit code is 1. Runs limited to different kinds (`--kind source`
+and `--kind comicservice`) can run at the same time.
 
-A Cloudflare 403 on the original source site is always reported as an
-expired `cf_clearance` token, stops `update-all`, and never triggers
-the domain prompt. The cookie is only for the source site, so a 403
-from a Madara site is that site refusing, never token expiry: a
-refused image becomes a placeholder page, a refused chapter page fails
-that chapter, a refused chapter list fails only that entry, and the
-message says the site refused rather than asking for a new cookie.
+If a site changes domain, `update-all` detects that the old host is
+unreachable (DNS / connection / TLS failure, **not** a Cloudflare 403)
+and asks for the new host, then rewrites the entries of that kind on
+that host only. Non-interactive: `downloader update-all --kind source
+--domain newhost.com`. `--domain` now needs exactly one `--kind`; a bare
+`update-all --domain newhost.com` is refused. If the new host answers
+403, nothing is rewritten: set its token with `set-token`, then re-run
+with the same `--kind` and `--domain`.
+
+A Cloudflare 403 on the original source site or on a comicservice
+site's pages is that site's token expiring, stops that site's group,
+and never triggers the domain prompt. A 403 from a Madara site is that
+site refusing, never token expiry: a refused image becomes a
+placeholder page, a refused chapter page fails that chapter, a refused
+chapter list fails only that entry, and the message says the site
+refused rather than asking for a new cookie.
 
 ## Missing images
 
@@ -275,9 +285,9 @@ example.com: token expired or missing — run "downloader set-token example.com 
 `downloader set-token <host> <value>`, and re-run with `--resume`. Already-downloaded chapters are
 skipped instantly.
 
-If a fresh cookie is *also* rejected, the source site may have
-changed domain (these aggregators rebrand periodically). Update the
-URL you pass, change `domain` in `cookies.json`, and rewrite the
+If a fresh cookie is *also* rejected, the site may have changed
+domain (these aggregators rebrand periodically). Update the URL you
+pass, run `downloader set-token <new-domain> <value>`, and rewrite the
 cached chapter URLs on disk:
 
 ```sh

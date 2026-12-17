@@ -71,10 +71,10 @@ func TestUpdateAll_OtherKindToolsMissingFailsThatEntryOnly(t *testing.T) {
 	}
 }
 
-func TestUpdateAll_Source403StillStopsTheRun(t *testing.T) {
+func TestUpdateAll_Source403StopsTheSourceGroup(t *testing.T) {
 	reg := mixedReg(t)
 	var ran []string
-	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg,
 		Fetcher: nopFetcher{},
 		Resolve: byKind(&scriptedSite{chapters: []site.Chapter{{Number: "1", URL: "x"}}}, func(e registry.Entry) (siteresolve.Adapter, error) {
@@ -88,10 +88,13 @@ func TestUpdateAll_Source403StillStopsTheRun(t *testing.T) {
 			return Result{}, nil
 		},
 	})
-	if !errors.Is(err, fetcher.ErrCloudflareExpired) {
-		t.Fatalf("err = %v, want Cloudflare expiry", err)
+	if err != nil || len(res.Stopped) != 1 || res.Stopped[0].Kind != siteresolve.KindSource || !errors.Is(res.Stopped[0].Cause, fetcher.ErrCloudflareExpired) {
+		t.Fatalf("stopped %+v err %v, want the source group stopped on Cloudflare expiry", res.Stopped, err)
 	}
 	if len(ran) != 2 || ran[1] != "A" {
 		t.Fatalf("ran %v, want 0-other then A, then stop", ran)
+	}
+	if got := outcomeStatus(res); got["B"] != "stopped" {
+		t.Fatalf("B = %q, want stopped", got["B"])
 	}
 }

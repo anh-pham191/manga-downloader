@@ -14,6 +14,7 @@ import (
 	"github.com/anhpham/downloader/internal/pageformat"
 	"github.com/anhpham/downloader/internal/registry"
 	"github.com/anhpham/downloader/internal/site"
+	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
 // scriptedSite returns a per-host error or chapter list for ListChapters.
@@ -91,7 +92,7 @@ func TestUpdateAll_HappyPath(t *testing.T) {
 	if e.LastSynced.IsZero() {
 		t.Fatal("LastSynced not touched")
 	}
-	if res.DomainMoved {
+	if len(res.Moved) != 0 {
 		t.Fatal("no domain move expected")
 	}
 }
@@ -99,16 +100,16 @@ func TestUpdateAll_HappyPath(t *testing.T) {
 func TestUpdateAll_CloudflareStopsImmediately(t *testing.T) {
 	reg := newReg(t, map[string]string{"A": "https://old.example/a", "B": "https://old.example/b"})
 	asked := false
-	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:      reg.Root(),
 		Registry:  reg,
 		Resolve:   sourceOnly(&scriptedSite{errByHost: map[string]error{"old.example": fetcher.ErrCloudflareExpired}}),
 		Fetcher:   nopFetcher{},
-		AskDomain: func(string, error) string { asked = true; return "new.example" },
+		AskDomain: func(siteresolve.Kind, string, error) string { asked = true; return "new.example" },
 		Runner:    func(context.Context, Opts) (Result, error) { t.Fatal("runner must not run"); return Result{}, nil },
 	})
-	if !errors.Is(err, fetcher.ErrCloudflareExpired) {
-		t.Fatalf("want ErrCloudflareExpired, got %v", err)
+	if err != nil || len(res.Stopped) != 1 || !errors.Is(res.Stopped[0].Cause, fetcher.ErrCloudflareExpired) {
+		t.Fatalf("want the group stopped on ErrCloudflareExpired, got %+v %v", res.Stopped, err)
 	}
 	if asked {
 		t.Fatal("must never ask for a domain on a Cloudflare error")
@@ -131,7 +132,7 @@ func TestUpdateAll_DomainMovedRewritesAndContinues(t *testing.T) {
 		Registry:  reg,
 		Resolve:   sourceOnly(s),
 		Fetcher:   nopFetcher{},
-		AskDomain: func(oldHost string, _ error) string { gotOld = oldHost; return "new.example" },
+		AskDomain: func(_ siteresolve.Kind, oldHost string, _ error) string { gotOld = oldHost; return "new.example" },
 		Runner: func(_ context.Context, o Opts) (Result, error) {
 			ranURLs = append(ranURLs, o.MangaURL)
 			return Result{}, nil
@@ -143,7 +144,7 @@ func TestUpdateAll_DomainMovedRewritesAndContinues(t *testing.T) {
 	if gotOld != "old.example" {
 		t.Fatalf("AskDomain got %q", gotOld)
 	}
-	if !res.DomainMoved || res.NewHost != "new.example" {
+	if len(res.Moved) != 1 || res.Moved[0].To != "new.example" {
 		t.Fatalf("result %+v", res)
 	}
 	for _, u := range ranURLs {
@@ -181,15 +182,15 @@ func TestUpdateAll_DomainMovedRewritesAndContinues(t *testing.T) {
 
 func TestUpdateAll_DomainMovedAbortWhenNoAnswer(t *testing.T) {
 	reg := newReg(t, map[string]string{"A": "https://old.example/a"})
-	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root:      reg.Root(),
 		Registry:  reg,
 		Resolve:   sourceOnly(&scriptedSite{errByHost: map[string]error{"old.example": &net.DNSError{Err: "no such host"}}}),
 		Fetcher:   nopFetcher{},
-		AskDomain: func(string, error) string { return "" },
+		AskDomain: func(siteresolve.Kind, string, error) string { return "" },
 	})
-	if !errors.Is(err, ErrDomainMoved) {
-		t.Fatalf("want ErrDomainMoved, got %v", err)
+	if err != nil || len(res.Stopped) != 1 || !errors.Is(res.Stopped[0].Cause, ErrDomainMoved) {
+		t.Fatalf("want the group stopped on ErrDomainMoved, got %+v %v", res.Stopped, err)
 	}
 }
 
@@ -199,12 +200,12 @@ func TestUpdateAll_NewHostAlsoFailsIsError(t *testing.T) {
 		"old.example": &net.DNSError{Err: "no such host"},
 		"new.example": &net.DNSError{Err: "no such host"},
 	}}
-	_, err := UpdateAll(context.Background(), UpdateAllOpts{
+	res, err := UpdateAll(context.Background(), UpdateAllOpts{
 		Root: reg.Root(), Registry: reg, Resolve: sourceOnly(s), Fetcher: nopFetcher{},
-		AskDomain: func(string, error) string { return "new.example" },
+		AskDomain: func(siteresolve.Kind, string, error) string { return "new.example" },
 	})
-	if !errors.Is(err, ErrDomainMoved) {
-		t.Fatalf("want ErrDomainMoved, got %v", err)
+	if err != nil || len(res.Stopped) != 1 || !errors.Is(res.Stopped[0].Cause, ErrDomainMoved) {
+		t.Fatalf("want the group stopped on ErrDomainMoved, got %+v %v", res.Stopped, err)
 	}
 	e, _ := reg.Get("A")
 	if e.URL != "https://old.example/a" {
@@ -253,13 +254,13 @@ func TestUpdateAll_CloudflareMidLoopStops(t *testing.T) {
 			return Result{}, fetcher.ErrCloudflareExpired
 		},
 	})
-	if !errors.Is(err, fetcher.ErrCloudflareExpired) {
-		t.Fatalf("want cloudflare error, got %v", err)
+	if err != nil || len(res.Stopped) != 1 || !errors.Is(res.Stopped[0].Cause, fetcher.ErrCloudflareExpired) {
+		t.Fatalf("want the group stopped on a cloudflare error, got %+v %v", res.Stopped, err)
 	}
 	if len(ran) != 1 {
 		t.Fatalf("must stop after first cloudflare failure, ran %v", ran)
 	}
-	if len(res.Outcomes) != 1 || res.Outcomes[0].Status != "failed" {
+	if len(res.Outcomes) != 2 || res.Outcomes[0].Status != "failed" || res.Outcomes[1].Status != "stopped" {
 		t.Fatalf("outcomes %+v", res.Outcomes)
 	}
 }

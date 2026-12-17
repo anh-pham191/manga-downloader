@@ -259,7 +259,8 @@ func usage() {
   downloader sync-manga    [flags] <manga-url>   download new chapters + comments + backfill missing comments
   downloader resume        [flags] <manga-url>   download new chapters + comments (no backfill)
   downloader sync-comments [flags] <manga-url>   backfill comments on existing archive (no new chapters; add --refresh-comments to re-scrape ALL chapters)
-  downloader update-all    [flags]               pull new chapters for every registered manga (uses resume)
+  downloader update-all    [--kind k[,k]] [--domain host] [flags]
+                                                 pull new chapters for every registered manga (uses resume)
   downloader discover      [flags]               propose source URLs for archives missing from the registry
   downloader register      [--kind kind] <name> <manga-url>   add/fix a registry entry (kind: detected from the page unless given)
   downloader list                                show registered manga
@@ -277,8 +278,9 @@ flags:
   --cookies string       path to cookie JSON
   --verbose              per-chapter progress
   --refresh-comments     re-scrape & replace comments on all archived chapters (sync-comments only)
-  --domain string        (update-all) new source host to apply if the stored one is unreachable
-  --site string          (discover) any URL on the source site (default https://truyenqqko.com/)`)
+  --kind string          (update-all) only these kinds of site, comma-separated: source, madara, comicservice
+  --domain string        (update-all) new host for the one --kind's unreachable host; needs exactly one --kind
+  --site string          (discover) any URL on the source site, e.g. https://example.com/ (default: a registered source entry's)`)
 }
 
 func defaultOutDir() string {

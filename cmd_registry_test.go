@@ -116,3 +116,29 @@ func TestArchiveNames_MissingRoot(t *testing.T) {
 		t.Fatalf("archiveNames = %q, %v; want none and no error", got, err)
 	}
 }
+
+func TestRunDiscover_NeedsASiteWithNoSourceEntry(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Sample Manga.cbz"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	stderr := captureStderr(t, func() { code = runDiscover([]string{"--out", dir}) })
+	if code != 2 || !strings.Contains(stderr, "--site") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestSourceSiteURL(t *testing.T) {
+	reg, _ := registry.Load(t.TempDir())
+	reg.Upsert("a", "https://cs.example.com/truyen-tranh/a")
+	reg.SetKind("a", "comicservice")
+	if got := sourceSiteURL(reg); got != "" {
+		t.Fatalf("got %q with no source entry", got)
+	}
+	reg.Upsert("b", "https://src.example.com/b")
+	reg.SetFinished("b", true)
+	if got := sourceSiteURL(reg); got != "https://src.example.com/b" {
+		t.Fatalf("got %q, want the finished source entry's URL", got)
+	}
+}

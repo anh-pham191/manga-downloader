@@ -115,6 +115,10 @@ func (h *HTTPFetcher) probe(ctx context.Context, url, ua string) (int, error) {
 // UserAgent reports the User-Agent currently in use.
 func (h *HTTPFetcher) UserAgent() string { return h.userAgent }
 
+// SetUserAgent replaces the User-Agent in use, as when update-all puts
+// back the one a run settled on after a later probe tried another.
+func (h *HTTPFetcher) SetUserAgent(ua string) { h.userAgent = ua }
+
 // HealUserAgent verifies the stored User-Agent against probeURL and,
 // if Cloudflare rejects it, searches nearby Chrome major versions for
 // one the existing cf_clearance is bound to. It reports the healed UA

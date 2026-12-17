@@ -18,20 +18,50 @@ import (
 	"github.com/anhpham/downloader/internal/siteresolve"
 )
 
-func promptDomain(in io.Reader, out io.Writer) func(string, error) string {
-	return func(oldHost string, cause error) string {
-		fmt.Fprintf(out, "\nThe source host %s is unreachable:\n  %v\n", oldHost, cause)
-		fmt.Fprintf(out, "This is NOT a Cloudflare/token error. If the site moved, enter the new host\n(e.g. truyenqqnew.com). Press Enter to abort: ")
-		line, _ := bufio.NewReader(in).ReadString('\n')
+// The real fetcher repairs its own User-Agent; update-all relies on it.
+var _ pipeline.UserAgentHealer = (*fetcher.HTTPFetcher)(nil)
+
+// promptDomain asks on out for the new host of a group whose host is
+// unreachable, reading the answer from in. One reader serves every
+// question, so a second group's answer is not lost to buffering.
+func promptDomain(in io.Reader, out io.Writer) func(siteresolve.Kind, string, error) string {
+	r := bufio.NewReader(in)
+	return func(kind siteresolve.Kind, oldHost string, cause error) string {
+		fmt.Fprintf(out, "\nThe %s host %s is unreachable:\n  %v\n", kind, oldHost, cause)
+		fmt.Fprintf(out, "This is NOT a Cloudflare/token error. If the site moved, enter the new host\n(e.g. new.example.com). Press Enter to skip it: ")
+		line, _ := r.ReadString('\n')
 		return strings.TrimSpace(line)
 	}
 }
 
+// stoppedHints says what stopped a group and what to do about it.
+func stoppedHints(s pipeline.StoppedGroup) []string {
+	where := string(s.Kind)
+	if s.Host != "" {
+		where += " on " + s.Host
+	}
+	lines := []string{fmt.Sprintf("%s stopped: %v", where, s.Cause)}
+	switch {
+	case s.NewHost != "":
+		lines = append(lines,
+			forbiddenHint(s.Cause, s.NewHost),
+			fmt.Sprintf("→ then re-run with --kind %s --domain %s", s.Kind, s.NewHost))
+	case errors.Is(s.Cause, pipeline.ErrDomainMoved):
+		lines = append(lines, fmt.Sprintf("→ re-run with --kind %s --domain <newhost> once you know the new address", s.Kind))
+	case forbiddenHint(s.Cause, s.Host) != "":
+		lines = append(lines, forbiddenHint(s.Cause, s.Host))
+	}
+	return lines
+}
+
+// formatSummary is the table of outcomes, the domain moves, the totals,
+// and last the stopped groups, so a token stop's "site returned 403"
+// is in the last lines of a log (status.sh reads the last 3).
 func formatSummary(res pipeline.UpdateAllResult) string {
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tNEW\tMISSING IMG\tSTATUS")
-	total, failed, missing, empty, finished := 0, 0, 0, 0, 0
+	total, failed, missing, empty, finished, stopped := 0, 0, 0, 0, 0, 0
 	for _, o := range res.Outcomes {
 		detail := o.Status
 		if o.Err != nil && o.Status != "ok" {
@@ -46,14 +76,43 @@ func formatSummary(res pipeline.UpdateAllResult) string {
 			failed++
 		case "finished":
 			finished++
+		case "stopped":
+			stopped++
 		}
 	}
 	tw.Flush()
-	if res.DomainMoved {
-		fmt.Fprintf(&b, "\nregistry host rewritten to %s\n", res.NewHost)
+	if len(res.Moved) > 0 {
+		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "\nmanga: %d  new chapters: %d  missing images: %d  empty chapters: %d  finished: %d  failed: %d\n", len(res.Outcomes), total, missing, empty, finished, failed)
+	for _, m := range res.Moved {
+		fmt.Fprintf(&b, "%s entries on %s rewritten to %s\n", m.Kind, m.From, m.To)
+	}
+	fmt.Fprintf(&b, "\nmanga: %d  new chapters: %d  missing images: %d  empty chapters: %d  finished: %d  failed: %d  stopped: %d\n", len(res.Outcomes), total, missing, empty, finished, failed, stopped)
+	for _, s := range res.Stopped {
+		where := string(s.Kind)
+		if s.Host != "" {
+			where += " on " + s.Host
+		}
+		fmt.Fprintf(&b, "stopped %s: %v\n", where, s.Cause)
+	}
 	return b.String()
+}
+
+// parseKinds reads --kind's comma-separated kinds; "" means every kind.
+func parseKinds(s string) ([]siteresolve.Kind, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	var out []siteresolve.Kind
+	for _, p := range strings.Split(s, ",") {
+		k := siteresolve.Kind(strings.TrimSpace(p))
+		// For only checks the kind here; no request is made.
+		if _, err := siteresolve.For(k, nil, nil); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, nil
 }
 
 func runUpdateAll(args []string) int {
@@ -61,9 +120,20 @@ func runUpdateAll(args []string) int {
 	out := fs.String("out", defaultOutDir(), "root directory for .cbz archives")
 	cookiesPath := fs.String("cookies", defaultCookiesPath(), "path to cookie JSON")
 	concurrency := fs.Int("concurrency", 4, "chapters in flight")
-	domain := fs.String("domain", "", "new source host to apply if the stored one is unreachable (skips the prompt)")
+	kindFlag := fs.String("kind", "", "only these kinds of site, comma-separated (default: every kind)")
+	domain := fs.String("domain", "", "new host for the one --kind's unreachable host (skips the prompt)")
 	verbose := fs.Bool("verbose", false, "per-manga progress to stderr")
 	fs.Parse(args) //nolint:errcheck
+
+	kinds, err := parseKinds(*kindFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if *domain != "" && len(kinds) != 1 {
+		fmt.Fprintln(os.Stderr, "--domain needs exactly one --kind (e.g. --kind source --domain example.com)")
+		return 2
+	}
 
 	reg, err := registry.Load(*out)
 	if err != nil {
@@ -75,7 +145,7 @@ func runUpdateAll(args []string) int {
 		return 0
 	}
 
-	cf, err := fetcher.LoadCookieFile(*cookiesPath)
+	f, err := openFetcher(*cookiesPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			printCookieInstructions(*cookiesPath)
@@ -84,34 +154,7 @@ func runUpdateAll(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	f, err := fetcher.New(cf, fetcher.Options{})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 2
-	}
-	ctx := context.Background()
-	// Probe the User-Agent against the first active entry on the source
-	// site (the one the cookie is for); a registry with none must make no
-	// network request here.
-	if probe, ok := pipeline.FirstSourceEntry(reg); ok {
-		first, _ := reg.Get(probe)
-		if healed, changed, herr := f.HealUserAgent(ctx, first.URL); herr != nil {
-			if errors.Is(herr, fetcher.ErrCloudflareExpired) {
-				fmt.Fprintln(os.Stderr, herr)
-				fmt.Fprintln(os.Stderr, forbiddenHint(herr, hostName(first.URL)))
-				return 1
-			}
-			// A transport failure here is handled by UpdateAll's preflight; only
-			// bail on non-transport errors.
-			if fetcher.Classify(herr) != fetcher.KindHostUnreachable {
-				fmt.Fprintln(os.Stderr, herr)
-				return 1
-			}
-		} else if changed {
-			fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", healed)
-			_ = fetcher.SaveUserAgent(*cookiesPath, healed)
-		}
-	}
+	healer, _ := f.(pipeline.UserAgentHealer)
 
 	var logger *log.Logger
 	if *verbose {
@@ -120,46 +163,49 @@ func runUpdateAll(args []string) int {
 	ask := promptDomain(os.Stdin, os.Stderr)
 	if *domain != "" {
 		d := *domain
-		ask = func(string, error) string { return d }
+		ask = func(siteresolve.Kind, string, error) string { return d }
 	}
 
 	// Site adapters' notes (chapter links numbered by position or
 	// dropped) always reach stderr, with or without --verbose.
 	siteLog := log.New(os.Stderr, "", log.LstdFlags)
-	res, err := pipeline.UpdateAll(ctx, pipeline.UpdateAllOpts{
+	res, err := pipeline.UpdateAll(context.Background(), pipeline.UpdateAllOpts{
 		Root:     *out,
 		Registry: reg,
+		Kinds:    kinds,
 		Resolve: func(e registry.Entry) (siteresolve.Adapter, error) {
 			return siteresolve.For(siteresolve.Kind(e.Kind), f, siteLog)
 		},
 		Fetcher:     f,
 		Concurrency: *concurrency,
 		Logger:      logger,
-		AskDomain:   ask,
-	})
-	fmt.Print(formatSummary(res))
-	switch {
-	case err == nil:
-		for _, o := range res.Outcomes {
-			if o.Status == "failed" || o.Status == "no-archive" {
-				return 1
+		Healer:      healer,
+		OnUserAgentHealed: func(ua string) {
+			fmt.Fprintln(os.Stderr, "user-agent drifted; healed to:", ua)
+			if serr := fetcher.SaveUserAgent(*cookiesPath, ua); serr != nil {
+				fmt.Fprintln(os.Stderr, "warning: could not persist healed user-agent:", serr)
 			}
+		},
+		AskDomain: ask,
+	})
+	for _, s := range res.Stopped {
+		for _, line := range stoppedHints(s) {
+			fmt.Fprintln(os.Stderr, line)
 		}
-		return 0
-	case errors.Is(err, fetcher.ErrCloudflareExpired):
-		// Only a source entry's 403 stops the run (pipeline.abortsRun).
-		fmt.Fprintln(os.Stderr, err)
-		if probe, ok := pipeline.FirstSourceEntry(reg); ok {
-			e, _ := reg.Get(probe)
-			fmt.Fprintln(os.Stderr, forbiddenHint(err, hostName(e.URL)))
-		}
-		return 1
-	case errors.Is(err, pipeline.ErrDomainMoved):
-		fmt.Fprintln(os.Stderr, err)
-		fmt.Fprintln(os.Stderr, "→ re-run with --domain <newhost> once you know the new address")
-		return 1
-	default:
+	}
+	fmt.Print(formatSummary(res))
+	if err != nil {
+		// Only a missing encoder or an unsaved registry ends the run.
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if len(res.Stopped) > 0 {
+		return 1
+	}
+	for _, o := range res.Outcomes {
+		if o.Status == "failed" || o.Status == "no-archive" {
+			return 1
+		}
+	}
+	return 0
 }

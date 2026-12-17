@@ -86,8 +86,7 @@ Read the folder's instructions file before editing there.
   every token is pasted from the owner's one browser. Writers
   (`SetClearance`, `SaveUserAgent`) lock `cookies.json.lock`, re-read,
   and replace the file by rename.
-  `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`, and
-  `UpdateAll` aborts on a 403 only for source entries (`abortsRun`).
+  `gdrive` replaces a Drive 403 with `gdrive.ErrDriveRefused`.
   A 403 before the kind is known (the User-Agent heal or
   `siteresolve.Resolve` on a URL the registry does not hold) goes
   through `siteresolve.ForbiddenBeforeKind`: it names the host and says
@@ -100,6 +99,19 @@ Read the folder's instructions file before editing there.
   `Registry.Save` re-reads the file under its lock and replays only this
   process's own changes, so a long `update-all` cannot drop an entry or
   kind another process wrote meanwhile.
+- **`update-all` works per (kind, host) group.** `--kind a[,b]` limits
+  a run to those kinds (empty kind = source); runs of different kinds
+  may run at once. Before any entry runs, each group whose kind uses the
+  cookie (`Forbidden != ForbiddenRefusal`; Madara never) gets one
+  User-Agent heal and one probe of its first active entry
+  (`FirstEntryOfGroup`). A 403, a heal error, or an unanswered domain
+  move stops only that group (`StoppedGroup`), as do a 403 mid-run on a
+  cookie kind (`stopsGroup`) and missing tools (every host of the
+  kind); the CLI prints a hint per stopped group and exits 1. Only a
+  missing encoder ends the whole run. The first group to verify a
+  User-Agent settles it for the run: a later group whose token needs
+  another stops with "tokens from different Chrome versions — run with
+  --kind", and the settled one is put back.
 - **Domain-moved vs token-expired is decided by `fetcher.Classify`**
   on raw-fetcher reads (the preflight). There a 403 → Cloudflare
   (that host's token), always, whatever the kind's policy; DNS/connect/
@@ -135,10 +147,10 @@ Read the folder's instructions file before editing there.
   unreadable PDF fails the chapter, never a single-page placeholder.
   The pages then go through `pageformat.ConvertDir` like any other.
 - **`pipeline.UpdateAll`** — iterates the registry running `Resume`;
-  injectable `Runner`/`AskDomain` for tests. `Resolve` gives every
-  entry its adapter (default: `siteresolve.For` with the run's fetcher
-  and logger). Only the first source entry is probed, and a domain move
-  rewrites the host of every source entry, never another kind's.
+  injectable `Runner`/`AskDomain`/`Healer` for tests. `Resolve` gives
+  every entry its adapter once per run (default: `siteresolve.For` with
+  the run's fetcher and logger). A domain move rewrites only the entries
+  of that group's kind on that group's old host.
 
 If you're adding a new kind of site, your work is almost entirely
 inside `internal/site/<platform>/`, plus its case in
@@ -260,13 +272,16 @@ The script lives in this repo at `package-cbz.sh`.
 
 ## Domain rebrands
 
-The source site has been observed to rebrand (changing TLD or full
-domain) periodically. Symptoms look identical to a Cloudflare
-expiry — every request 403s — but cookie refreshes don't help. To
-diagnose: `curl -sIL https://<old-domain>/` and watch for a
-redirect to a new host. Fix: update the URL passed to the binary,
-change `domain` in `cookies.json`, and `sed`-rewrite the URLs in
-every `<manga-root>/.chapters.json` to the new host.
+Sites rebrand (a new TLD or a new domain) now and then. An unreachable
+host (DNS, connect, TLS) makes `update-all` ask for that group's new
+host, or take it from `--domain` (which needs exactly one `--kind`).
+The candidate is probed first: if it answers, the entries of that kind
+on the old host are rewritten; if it answers 403, nothing is rewritten
+and the run says to `downloader set-token <newhost> <value>` and re-run
+with `--kind <kind> --domain <newhost>`. A move that still 403s with a
+fresh token looks like expiry: `curl -sIL https://<old-domain>/` shows
+the redirect. Cached chapter URLs in `<manga-root>/.chapters.json` keep
+the old host until rewritten with `sed`.
 
 ## Known limitations
 
