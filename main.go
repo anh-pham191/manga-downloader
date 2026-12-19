@@ -39,6 +39,10 @@ func main() {
 		os.Exit(runFinish(os.Args[2:], false))
 	case "set-token":
 		os.Exit(runSetToken(os.Args[2:]))
+	case "translate":
+		os.Exit(runTranslate(os.Args[2:]))
+	case "translate-pack":
+		os.Exit(runTranslatePack(os.Args[2:]))
 	}
 	mode, ok := parseMode(os.Args[1])
 	if !ok {
@@ -260,6 +264,10 @@ func usage() {
   downloader unfinish      <name>                clear the finished mark
   downloader set-token     [--out root] [--cookies path] (<host> | --kind kind) <value>
                                                  set a site's cf_clearance (--kind: the one host registered with that kind)
+  downloader translate      --name <title> --pages <dir> [--work dir] [--from N] [--to N] [--concurrency 2] [--model M]
+                                                 translate English chapter pages and letter them (macOS; needs claude)
+  downloader translate-pack --name <title> [--out root] [--work dir] [--from N] [--to N]
+                                                 add reviewed, ready chapters to <out>/<title>.cbz
 
 flags:
   --out string           root directory (default: ~/Documents/Manga)

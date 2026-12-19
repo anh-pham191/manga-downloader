@@ -11,7 +11,8 @@ disk. Three kinds of site: the original source (`internal/site/source/`,
 empty kind), Madara theme sites (`madara`) and "ComicService.asmx"
 platform sites (`comicservice`); the source and comicservice sites are
 behind Cloudflare. See [`README.md`](./README.md)
-for end-user docs and [`PLAN.md`](./PLAN.md) for the design +
+for end-user docs (including `translate`, which letters translated
+pages into chapters a site only has in English) and [`PLAN.md`](./PLAN.md) for the design +
 acceptance criteria the v1 implementation was built against.
 
 ## Folder instructions
@@ -25,6 +26,7 @@ Read the folder's instructions file before editing there.
 | [`internal/site/madara/`](./internal/site/madara/AGENTS.md) | Adapter for WordPress "Madara" theme sites: AJAX chapter list, chapter numbers from slugs, image or Drive PDF chapter pages. |
 | [`internal/site/comicservice/`](./internal/site/comicservice/AGENTS.md) | Adapter for "ComicService.asmx" platform sites: JSON chapter list, chapter numbers from `chapter_num`, page images and their CDN Referer. |
 | [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
+| [`internal/translate/`](./internal/translate/AGENTS.md) | Translating chapter pages with Vision OCR, `claude -p` and Swift lettering; the work-folder contract; packing approved chapters. |
 | [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
 
 ## What's already settled (don't relitigate)
