@@ -208,12 +208,13 @@ func checkTexts(bubbles []Bubble, got []textJSON) ([]Text, error) {
 	return out, nil
 }
 
-// checkReview holds fixes to known bubbles, one per bubble, each with
-// replacement text.
+// checkReview holds fixes to known bubbles, one per bubble. A fix with
+// empty text means the bubble is not text after all (a false detection)
+// and is left as the original art.
 func checkReview(bubbles []Bubble, got reviewReply) (ReviewResult, error) {
 	known := idSet(bubbles)
 	seen := map[string]bool{}
-	var unknown, dup, empty []string
+	var unknown, dup []string
 	res := ReviewResult{Hold: got.Hold}
 	for _, f := range got.Fixes {
 		switch {
@@ -221,8 +222,6 @@ func checkReview(bubbles []Bubble, got reviewReply) (ReviewResult, error) {
 			unknown = append(unknown, f.ID)
 		case seen[f.ID]:
 			dup = append(dup, f.ID)
-		case strings.TrimSpace(f.VI) == "":
-			empty = append(empty, f.ID)
 		default:
 			seen[f.ID] = true
 			res.Fixes = append(res.Fixes, Fix{ID: f.ID, VI: strings.TrimSpace(f.VI), Reason: f.Reason})
@@ -231,7 +230,6 @@ func checkReview(bubbles []Bubble, got reviewReply) (ReviewResult, error) {
 	if err := problems([]idProblem{
 		{"fixes for unknown ids", unknown},
 		{"repeated fixes for", dup},
-		{"empty fix text for", empty},
 	}); err != nil {
 		return ReviewResult{}, fmt.Errorf("review: %w", err)
 	}

@@ -51,6 +51,8 @@ Return a fix for a bubble when:
 - **`fit` is false:** give shorter text that keeps the meaning, clearly shorter than the current text;
 - **a skipped bubble is not a sound effect drawn as art:** give its translation.
 
+To drop a bubble that is not text at all (recognition misread part of the art, and the English page has no words there), give a fix with an empty `vi`: the original art is then left as it was.
+
 Leave alone a line that is correct and natural but that you would merely have phrased differently. Each fix has the bubble's `id`, the full replacement text in `vi` (not a correction note), and a short `reason` in English. Keep `vi` close to the length of the English, because the bubble cannot grow. At most one fix per bubble, and only ids from the list above.
 
 ## When to hold

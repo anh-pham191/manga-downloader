@@ -558,3 +558,17 @@ func TestRun_NotesWithoutHoldAreReady(t *testing.T) {
 		t.Errorf("NOTES = %q", body)
 	}
 }
+
+func TestRun_EmptyReviewFixSkipsBubble(t *testing.T) {
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	h := &fakeHelpers{}
+	tr := &fakeTranslator{review: ReviewResult{Fixes: []Fix{{ID: "001-01", VI: ""}}}}
+	sts := runFakes(t, pages, work, h, tr, 0, 0)
+
+	if sts[0].State != "ready" {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	if x := readTexts(t, filepath.Join(work, "chap-0001", "vi.json"))["001-01"]; !x.Skip {
+		t.Errorf("vi.json 001-01 = %+v, want skipped", x)
+	}
+}

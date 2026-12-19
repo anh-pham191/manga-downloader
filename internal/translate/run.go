@@ -544,8 +544,14 @@ func applyFixes(texts []Text, fixes []Fix) ([]Text, bool) {
 	out := make([]Text, len(texts))
 	changed := false
 	for i, t := range texts {
-		if f, ok := byID[t.ID]; ok && (t.VI != f.VI || t.Skip) {
-			t.VI, t.Skip = f.VI, false
+		f, ok := byID[t.ID]
+		if !ok {
+			out[i] = t
+			continue
+		}
+		skip := f.VI == ""
+		if t.VI != f.VI || t.Skip != skip {
+			t.VI, t.Skip = f.VI, skip
 			changed = true
 		}
 		out[i] = t

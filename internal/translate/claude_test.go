@@ -303,3 +303,17 @@ func TestClaude_RunsFromTempDir(t *testing.T) {
 		t.Errorf("claude ran in %q, want %q", strings.TrimSpace(string(got)), want)
 	}
 }
+
+func TestClaude_ReviewEmptyFixMeansSkip(t *testing.T) {
+	c, _ := fakeClaude(t, "", cliOut(t, map[string]any{
+		"fixes": []map[string]any{{"id": "001-02", "vi": "", "reason": "no text there"}},
+		"hold":  false, "reasons": []string{},
+	}), "", 0)
+	res, err := c.Review(context.Background(), reviewReq(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Fixes) != 1 || res.Fixes[0].ID != "001-02" || res.Fixes[0].VI != "" {
+		t.Fatalf("got %+v", res)
+	}
+}
