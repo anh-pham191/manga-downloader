@@ -20,6 +20,13 @@ const (
 	minGapRatio    = -0.5
 	maxGapRatio    = 1.2
 	centreGapRatio = 0.6
+	// Lines of one balloon share a lettering size; Vision can return one
+	// line's box at about twice its neighbour's height, but a heading over
+	// a caption differs by more.
+	maxHeightRatio = 2.5
+	// Groups merge only when their boxes share at least this much of the
+	// smaller box's area; a graze between a heading and a label does not.
+	minOverlapShare = 0.25
 )
 
 // Group gathers each page's recognised lines into bubbles. Lines are
@@ -81,6 +88,9 @@ func groupPage(p PageLines) []Bubble {
 func follows(last, next Line) bool {
 	gap := next.Y - (last.Y + last.H)
 	h := math.Max(last.H, next.H)
+	if h > maxHeightRatio*math.Min(last.H, next.H) {
+		return false
+	}
 	if gap <= minGapRatio*h || gap >= maxGapRatio*h {
 		return false
 	}
@@ -96,7 +106,7 @@ func mergeOverlapping(groups [][]Line) [][]Line {
 		merged = false
 		for i := 0; i < len(groups) && !merged; i++ {
 			for j := i + 1; j < len(groups); j++ {
-				if !overlaps(unionBox(groups[i]), unionBox(groups[j])) {
+				if !sameBlock(groups[i], groups[j]) {
 					continue
 				}
 				g := append(groups[i], groups[j]...)
@@ -116,8 +126,22 @@ func mergeOverlapping(groups [][]Line) [][]Line {
 	return groups
 }
 
-func overlaps(a, b [4]float64) bool {
-	return a[0] < b[0]+b[2] && b[0] < a[0]+a[2] && a[1] < b[1]+b[3] && b[1] < a[1]+a[3]
+// sameBlock reports whether two groups are one balloon split in two:
+// their boxes overlap by a real share of the smaller one, and their
+// lettering is about the same size.
+func sameBlock(a, b []Line) bool {
+	ha, hb := meanHeight(a), meanHeight(b)
+	if math.Max(ha, hb) > maxHeightRatio*math.Min(ha, hb) {
+		return false
+	}
+	ba, bb := unionBox(a), unionBox(b)
+	w := math.Min(ba[0]+ba[2], bb[0]+bb[2]) - math.Max(ba[0], bb[0])
+	h := math.Min(ba[1]+ba[3], bb[1]+bb[3]) - math.Max(ba[1], bb[1])
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	smaller := math.Min(ba[2]*ba[3], bb[2]*bb[3])
+	return w*h >= minOverlapShare*smaller
 }
 
 func unionBox(lines []Line) [4]float64 {

@@ -62,6 +62,7 @@ const (
 	reviewFile   = "review.json"
 	sheetFile    = "sheet.jpg"
 	readyFile    = "READY"
+	notesFile    = "NOTES"
 	heldFile     = "HELD"
 	packedFile   = "PACKED"
 	errorFile    = "error.txt"
@@ -344,6 +345,13 @@ func (c chapter) steps(ctx context.Context) ([]string, error) {
 	}
 	if len(reasons) > 0 {
 		return reasons, writeAtomic(c.path(heldFile), []byte(strings.Join(reasons, "\n")+"\n"))
+	}
+	// Reasons without a hold are minor leftovers the reader can live with;
+	// they are kept beside the ready chapter for the owner to skim.
+	if !review.Hold && len(review.Reasons) > 0 {
+		if err := writeAtomic(c.path(notesFile), []byte(strings.Join(review.Reasons, "\n")+"\n")); err != nil {
+			return nil, err
+		}
 	}
 	return nil, writeAtomic(c.path(readyFile), nil)
 }

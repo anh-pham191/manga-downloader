@@ -541,3 +541,20 @@ func TestRun_StaleReviewFixFailsTheChapter(t *testing.T) {
 		t.Error("READY written with a stale review")
 	}
 }
+
+func TestRun_NotesWithoutHoldAreReady(t *testing.T) {
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	tr := &fakeTranslator{review: ReviewResult{Reasons: []string{"page 2: one sound effect left in English"}}}
+	sts := runFakes(t, pages, work, &fakeHelpers{}, tr, 0, 0)
+
+	if sts[0].State != "ready" {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	body, err := os.ReadFile(filepath.Join(work, "chap-0001", "NOTES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "page 2: one sound effect left in English\n" {
+		t.Errorf("NOTES = %q", body)
+	}
+}

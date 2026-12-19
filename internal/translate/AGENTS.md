@@ -9,7 +9,8 @@ pages: the input is a folder of `chap-NNNN/` page folders.
 - **The work folder is the contract between steps** (see `run.go` and the
   plan): `style.md` at the root; per chapter `src/`, `ocr.json`,
   `bubbles.json`, `vi.json`, `out/`, `fit.json`, `sheet.jpg`, `review.json`,
-  then `READY` or `HELD`, and `PACKED` after packing. A step is done when its
+  then `READY` (with `NOTES` when the reviewer listed minor leftovers) or
+  `HELD`, and `PACKED` after packing. A step is done when its
   output exists; every output is written as `.part` and renamed.
 - **Deleting a step's output means deleting every later output too.** A
   resumed chapter trusts what is on disk; `vi.json` and `review.json` that

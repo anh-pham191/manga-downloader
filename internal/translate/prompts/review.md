@@ -55,13 +55,12 @@ Leave alone a line that is correct and natural but that you would merely have ph
 
 ## When to hold
 
-Set `hold` to true only for a problem that changing the text cannot solve, and give one entry in `reasons` for each, in English, naming the page and the bubble id where there is one. For example:
+A chapter that is held is not added to the reader's library, so hold only when a page would confuse or put off a reader: hold costs the whole chapter. Set `hold` to true for:
 
-- English text still visible on a lettered page;
-- lettering drawn over artwork or a character;
-- a bubble lettered in the wrong place, or left blank;
-- two lettered text blocks drawn over each other.
+- two lettered text blocks drawn over each other, or text drawn over a face or a key part of the art;
+- a box that hides a large part of the art, or text lettered far from where it belongs;
+- a balloon left blank, or a whole balloon of dialogue still in English.
 
-A plain white or grey box behind text that sat on screentone or shading is the accepted fan-scan style, not a fault: do not hold for it.
+Do not hold for small leftovers that cannot be fixed by text: a sound effect, a one- or two-word shout, a short side note or label that recognition missed and is still in English; faint marks around an erased area; a plain white or grey box behind text that sat on screentone or shading (the accepted fan-scan style). List each of these in `reasons` with `hold` false; they are kept as notes.
 
-A bubble that does not fit is fixed with shorter text, not held. When nothing needs holding, set `hold` to false and `reasons` to an empty list. When nothing needs fixing, `fixes` is an empty list.
+Give one entry in `reasons` per problem, in English, naming the page and the bubble id where there is one. A bubble that does not fit is fixed with shorter text, not held. When there is nothing to note, `reasons` is an empty list. When nothing needs fixing, `fixes` is an empty list.

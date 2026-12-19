@@ -133,3 +133,14 @@ func TestGroup_ParagraphBreakInsideBalloonJoins(t *testing.T) {
 		t.Fatalf("got %d bubbles, want 1: %+v", len(got), got)
 	}
 }
+
+func TestGroup_SlightOverlapOfDifferentSizesStaysApart(t *testing.T) {
+	// A large heading whose box grazes a small label below it: two blocks.
+	got := Group([]PageLines{{Page: "006.jpg", Lines: []Line{
+		{X: 100, Y: 100, W: 400, H: 50, Text: "LARGE HEADING"},
+		{X: 250, Y: 146, W: 120, H: 15, Text: "SMALL LABEL"},
+	}}})
+	if len(got) != 2 {
+		t.Fatalf("got %d bubbles, want 2: %+v", len(got), got)
+	}
+}
