@@ -569,3 +569,61 @@ func writeGray(t *testing.T, path string, img *image.Gray) {
 		t.Fatal(err)
 	}
 }
+
+func TestRender_BackingFillHugsLines(t *testing.T) {
+	tools := needTools(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	// A sign's edge stands 3 px outside the padded box (the box less 5 px),
+	// where the text area's accent room reaches but two short lines,
+	// centred, do not.
+	box := image.Rect(200, 150, 400, 210)
+	edge := image.Rect(box.Min.X-8, box.Min.Y-4, box.Min.X-5, box.Max.Y+4)
+	writeBalloonPNG(t, src, 600, 400, 255, nil, []image.Rectangle{edge})
+	if _, err := tools.Letter(t.Context(), src, dst, []LetterBubble{
+		{ID: "a", Box: rectBox(box), LineHeight: 20, Text: "BI ĐÂY RỒI CẨN THẬN NHÉ"},
+	}); err != nil {
+		t.Fatalf("Letter: %v", err)
+	}
+	greys := greysIn(t, dst, rectBox(edge))
+	if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+		t.Errorf("edge's brightest pixel %.2f, want it untouched (< 0.3)", brightest)
+	}
+}
+
+func TestRender_BackingFillStillCoversDarkUnderText(t *testing.T) {
+	tools := needTools(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	// A mid-grey page whose ring around the box reads 0.5 (a toned fill),
+	// with white stripes from 4 px outside the padded box: overlong text
+	// spills over them, and its backing must cover them.
+	box := image.Rect(200, 200, 400, 220)
+	padded := box.Inset(-5)
+	img := image.NewGray(image.Rect(0, 0, 600, 400))
+	for y := 0; y < 400; y++ {
+		for x := 0; x < 600; x++ {
+			img.Pix[y*img.Stride+x] = 128
+			if !image.Pt(x, y).In(padded.Inset(-4)) && y%2 == 0 {
+				img.Pix[y*img.Stride+x] = 255
+			}
+		}
+	}
+	writeGray(t, src, img)
+	text := strings.TrimSpace(strings.Repeat("CHỮ DÀI QUÁ ", 50))
+	if _, err := tools.Letter(t.Context(), src, dst, []LetterBubble{
+		{ID: "a", Box: rectBox(box), LineHeight: 20, Text: text},
+	}); err != nil {
+		t.Fatalf("Letter: %v", err)
+	}
+	// Rows above the padded box, beyond the ring, in the middle of the
+	// lines: every pixel is fill or ink, none of the white stripes.
+	above := [4]float64{270, float64(padded.Min.Y - 20), 60, 14}
+	greys := greysIn(t, dst, above)
+	if brightest := greys[len(greys)-1]; brightest >= 0.6 {
+		t.Errorf("brightest pixel above the box %.2f, want the stripes covered (< 0.6)", brightest)
+	}
+	if median := greys[len(greys)/2]; median < 0.4 || median > 0.6 {
+		t.Errorf("median above the box %.2f, want the 0.5 fill", median)
+	}
+}

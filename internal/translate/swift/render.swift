@@ -21,6 +21,13 @@ let minSize = 7.0
 let sizeStep = 0.5
 let lineHeightMultiple = 0.92
 let jpegQuality = 0.92
+// Each drawn line gets its own backing fill, hugging its glyphs: a fill
+// sized from the whole text area covered art beside small labels and signs
+// whenever the text wrapped narrower than the area.
+let backingPadX = 2.0  // px each side of a line's glyphs
+let backingPadY = 1.0  // px above and below a line's glyphs
+let backingRadius = 3.0
+let blankWithin = 0.08  // a line whose pixels are all this close to the fill is left unfilled
 
 // Balloon finding: on a white fill, the light area around the recognised
 // lines is filled so lines OCR missed in the same balloon go too.
@@ -379,6 +386,7 @@ func balloonTextArea(_ b: Balloon, box: CGRect, padded: CGRect) -> CGRect {
 
 // Erased is what erasing a bubble leaves for lettering it.
 struct Erased {
+  let grey: Double
   let fill: NSColor
   let ink: NSColor
   let area: CGRect
@@ -415,10 +423,56 @@ func erase(_ b: LetterBubble, page: NSBitmapImageRep, flood: Flood) -> Erased {
     let w = max(area.width, roomy.width), h = max(area.height, roomy.height)
     area = CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
   }
-  return Erased(fill: fill, ink: ink, area: area)
+  return Erased(grey: grey, fill: fill, ink: ink, area: area)
 }
 
-func letterOne(_ b: LetterBubble, _ e: Erased) -> Fit {
+// lineRects lays text out as NSString drawing does in a box width wide at
+// origin, and returns one rect per line: its used part, grown to every
+// glyph's ink so stacked accents above a capital are inside it.
+func lineRects(_ text: String, attrs: [NSAttributedString.Key: Any], width: Double, origin: CGPoint) -> [CGRect] {
+  let storage = NSTextStorage(string: text, attributes: attrs)
+  let layout = NSLayoutManager()
+  let container = NSTextContainer(size: CGSize(width: width, height: 10000))
+  container.lineFragmentPadding = 0
+  layout.addTextContainer(container)
+  storage.addLayoutManager(layout)
+  let font = attrs[.font] as! NSFont
+  var rects: [CGRect] = []
+  layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { frag, used, _, glyphs, _ in
+    var r = used
+    for i in glyphs.location..<NSMaxRange(glyphs) {
+      let ink = font.boundingRect(forCGGlyph: layout.cgGlyph(at: i))
+      if ink.isEmpty { continue }
+      let at = layout.location(forGlyphAt: i)
+      r = r.union(
+        CGRect(x: frag.minX + at.x + ink.minX, y: frag.minY + at.y - ink.maxY, width: ink.width, height: ink.height))
+    }
+    rects.append(r.offsetBy(dx: origin.x, dy: origin.y))
+  }
+  return rects
+}
+
+// isBlank reports whether every pixel of out under r is within blankWithin
+// of grey, so a backing fill there would change nothing.
+func isBlank(_ out: NSBitmapImageRep, _ r: CGRect, grey: Double) -> Bool {
+  NSGraphicsContext.current?.flushGraphics()
+  let x0 = max(Int(r.minX.rounded(.down)), 0), x1 = min(Int(r.maxX.rounded(.up)), out.pixelsWide) - 1
+  let y0 = max(Int(r.minY.rounded(.down)), 0), y1 = min(Int(r.maxY.rounded(.up)), out.pixelsHigh) - 1
+  guard x0 <= x1, y0 <= y1 else { return true }
+  let row = out.bytesPerRow, step = out.samplesPerPixel
+  let data = out.bitmapData!
+  let target = grey * 255, within = blankWithin * 255
+  for y in y0...y1 {
+    for x in x0...x1 {
+      let p = data + y * row + x * step
+      let lum = 0.299 * Double(p[0]) + 0.587 * Double(p[1]) + 0.114 * Double(p[2])
+      if abs(lum - target) > within { return false }
+    }
+  }
+  return true
+}
+
+func letterOne(_ b: LetterBubble, _ e: Erased, out: NSBitmapImageRep) -> Fit {
   let r = e.area
   // Lowercase marks a handwritten note; speech is lettered in capitals.
   let handwritten = b.text.rangeOfCharacter(from: .lowercaseLetters) != nil
@@ -444,11 +498,16 @@ func letterOne(_ b: LetterBubble, _ e: Erased) -> Fit {
     if fits || size <= minSize { break }
     size = max(size - sizeStep, minSize)
   }
-  // Text that overflows the erased box would sit on the art; fill behind
-  // the area actually drawn as well.
+  // Text that overflows the erased box would sit on the art; each drawn
+  // line is backed by the fill as well, where the page under it is not
+  // already blank.
   let textRect = CGRect(x: r.minX, y: r.midY - height / 2, width: r.width, height: height)
   e.fill.setFill()
-  NSBezierPath(roundedRect: textRect.insetBy(dx: -2, dy: -2), xRadius: eraseRadius, yRadius: eraseRadius).fill()
+  for line in lineRects(b.text, attrs: attrs, width: r.width, origin: textRect.origin) {
+    let backing = line.insetBy(dx: -backingPadX, dy: -backingPadY)
+    if isBlank(out, backing, grey: e.grey) { continue }
+    NSBezierPath(roundedRect: backing, xRadius: backingRadius, yRadius: backingRadius).fill()
+  }
   (b.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: attrs)
   return Fit(id: b.id, size: size, fit: fits)
 }
@@ -470,7 +529,7 @@ func letter(src: String, dst: String, bubblesPath: String) {
   // bubbles must not wipe the text of the one lettered first.
   drawFlipped(out) {
     let erased = bubbles.map { erase($0, page: page, flood: flood) }
-    for (b, e) in zip(bubbles, erased) { report.append(letterOne(b, e)) }
+    for (b, e) in zip(bubbles, erased) { report.append(letterOne(b, e, out: out)) }
   }
   write(out, to: dst)
   do {
