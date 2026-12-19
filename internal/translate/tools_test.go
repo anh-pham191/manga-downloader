@@ -378,6 +378,28 @@ func letterLowerBar(t *testing.T, src, dst string, box [4]float64) {
 	}
 }
 
+// wordsOf splits a line's bar into three words with 8 px gaps, so each
+// is the size of lettering, not one dark shape as wide as the line.
+func wordsOf(r image.Rectangle) []image.Rectangle {
+	w := (r.Dx() - 16) / 3
+	var out []image.Rectangle
+	for i := 0; i < 3; i++ {
+		x := r.Min.X + i*(w+8)
+		out = append(out, image.Rect(x, r.Min.Y, x+w, r.Max.Y))
+	}
+	return out
+}
+
+// frameOf returns the four 3 px sides of a frame drawn just inside r.
+func frameOf(r image.Rectangle) []image.Rectangle {
+	return []image.Rectangle{
+		image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+3),
+		image.Rect(r.Min.X, r.Max.Y-3, r.Max.X, r.Max.Y),
+		image.Rect(r.Min.X, r.Min.Y, r.Min.X+3, r.Max.Y),
+		image.Rect(r.Max.X-3, r.Min.Y, r.Max.X, r.Max.Y),
+	}
+}
+
 func rectBox(r image.Rectangle) [4]float64 {
 	return [4]float64{float64(r.Min.X), float64(r.Min.Y), float64(r.Dx()), float64(r.Dy())}
 }
@@ -387,7 +409,8 @@ func TestRender_ErasesWholeBalloon(t *testing.T) {
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
 	upper, lower := image.Rect(230, 222, 370, 246), image.Rect(230, 258, 370, 282)
-	writeBalloonPNG(t, src, 600, 500, 255, &balloonOval{300, 252, 110, 48, 3}, []image.Rectangle{upper, lower})
+	bars := append(wordsOf(upper), lower)
+	writeBalloonPNG(t, src, 600, 500, 255, &balloonOval{300, 252, 110, 48, 3}, bars)
 	letterLowerBar(t, src, dst, rectBox(lower))
 
 	if darkest := greysIn(t, dst, rectBox(upper))[0]; darkest <= 0.9 {
@@ -456,5 +479,93 @@ func TestRender_TextInLargePanelFallsBack(t *testing.T) {
 		if brightest := greys[len(greys)-1]; brightest >= 0.3 {
 			t.Errorf("%s's brightest pixel %.2f, want it untouched (< 0.3)", name, brightest)
 		}
+	}
+}
+
+func TestRender_BalloonJoinedToPanelArtLeavesArtAlone(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	// A framed panel holds a balloon whose outline opens on its right into
+	// the panel's light background, where a window frame (a long vertical
+	// line) and a head (a filled circle) stand. The panel's light area is
+	// within 16 padded boxes, but far wider than the lettering could reach.
+	upper, lower := image.Rect(230, 222, 370, 246), image.Rect(230, 258, 370, 282)
+	window := image.Rect(470, 165, 476, 355)
+	bars := append(frameOf(image.Rect(140, 160, 540, 360)), window, upper, lower)
+	writeBalloonPNG(t, src, 600, 500, 255, &balloonOval{300, 252, 110, 48, 3}, bars)
+	head := func(x, y int) bool { dx, dy := x-505, y-230; return dx*dx+dy*dy <= 22*22 }
+	gapped := readGray(t, src)
+	for y := 0; y < 500; y++ {
+		for x := 0; x < 600; x++ {
+			switch {
+			case head(x, y):
+				gapped.Pix[y*gapped.Stride+x] = 0
+			case x >= 395 && x < 415 && y >= 237 && y < 267: // the gap in the outline
+				gapped.Pix[y*gapped.Stride+x] = 255
+			}
+		}
+	}
+	writeGray(t, src, gapped)
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	for name, r := range map[string]image.Rectangle{
+		"window frame": window, "head": image.Rect(495, 220, 515, 240),
+	} {
+		greys := greysIn(t, dst, rectBox(r))
+		if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+			t.Errorf("%s's brightest pixel %.2f, want it untouched (< 0.3)", name, brightest)
+		}
+	}
+}
+
+func TestRender_BigDarkShapeInsideBalloonKept(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	// A closed caption box holds two lines and a dark square three line
+	// heights tall (LineHeight is 20).
+	upper, lower := image.Rect(180, 210, 380, 232), image.Rect(180, 250, 420, 270)
+	square := image.Rect(380, 280, 440, 340)
+	bars := append(frameOf(image.Rect(140, 180, 460, 350)), square, lower)
+	bars = append(bars, wordsOf(upper)...)
+	writeBalloonPNG(t, src, 600, 500, 255, nil, bars)
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	if darkest := greysIn(t, dst, rectBox(upper))[0]; darkest <= 0.9 {
+		t.Errorf("upper line's darkest pixel %.2f, want it erased (> 0.9)", darkest)
+	}
+	greys := greysIn(t, dst, rectBox(square.Inset(2)))
+	if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+		t.Errorf("square's brightest pixel %.2f, want it kept (< 0.3)", brightest)
+	}
+}
+
+func readGray(t *testing.T, path string) *image.Gray {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := img.(*image.Gray)
+	if !ok {
+		t.Fatalf("%s is not a grey PNG", path)
+	}
+	return g
+}
+
+func writeGray(t *testing.T, path string, img *image.Gray) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

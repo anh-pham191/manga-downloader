@@ -26,11 +26,15 @@ let jpegQuality = 0.92
 // lines is filled so lines OCR missed in the same balloon go too.
 let seedPad = 2.0  // px around the box to seed the fill: reaches past glyphs that hug it, but not across a tight outline
 let lightAbove = 0.80  // a grey at or above this is balloon interior; glyph edges fall below it
-// One recognised line of a three- or four-line balloon has a balloon about
-// ten times its padded box, and taller than three box heights; a panel is
-// several times larger again.
-let balloonMaxArea = 16.0  // a fill past this many padded boxes has leaked into a panel or open art
-let balloonMaxSpan = 3.0  // nor may it span more than this many times the padded box's longer side
+// OCR that reads part of a balloon misses a few lines of it at most, so the
+// balloon lies within a few line heights of the box; a fill that reaches
+// further has leaked through a gap in the outline into the panel.
+let balloonReachX = 3.0  // line heights a balloon may extend left and right of the box
+let balloonReachY = 4.0  // line heights a balloon may extend above and below the box
+// An enclosed dark shape is erased only when it is lettering-sized: a letter
+// or a short word. Frame lines, hair and heads joined to a balloon are larger.
+let letterMaxHeight = 1.6  // line heights
+let letterMaxWidth = 6.0  // line heights
 let balloonGrowth = 0.5  // inside a balloon the text area may grow this share of the padded box each side
 let balloonTextMargin = 6.0  // px between the text area and the balloon edge, so text and its backing fill clear the outline
 
@@ -152,7 +156,7 @@ func ringMedian(_ page: NSBitmapImageRep, _ r: CGRect) -> Double {
 
 // Balloon is the interior found around a bubble's lines, in page pixels
 // over minX...maxX, minY...maxY: inside marks the light interior and the
-// glyphs it encloses.
+// lettering-sized shapes it encloses.
 struct Balloon {
   let minX: Int, minY: Int, maxX: Int, maxY: Int
   let inside: [Bool]
@@ -200,14 +204,14 @@ final class Flood {
 
   // balloon fills the light pixels 4-connected to those inside seeds. It
   // gives up, returning nil, when the fill touches the page border or
-  // outgrows padded's limits: the text then sits on open art or a panel,
-  // not in a closed balloon.
-  func balloon(seeds: CGRect, padded: CGRect) -> Balloon? {
+  // leaves bound: the text then sits on open art or in a balloon open to
+  // the panel, not in a closed balloon.
+  func balloon(seeds: CGRect, bound: CGRect, lineHeight: Double) -> Balloon? {
     let x0 = max(Int(seeds.minX.rounded(.down)), 0), x1 = min(Int(seeds.maxX.rounded(.up)), width) - 1
     let y0 = max(Int(seeds.minY.rounded(.down)), 0), y1 = min(Int(seeds.maxY.rounded(.up)), height) - 1
     guard x0 <= x1, y0 <= y1 else { return nil }
-    let maxCount = Int(balloonMaxArea * padded.width * padded.height)
-    let maxSpan = Int(balloonMaxSpan * max(padded.width, padded.height))
+    let bx0 = Int(bound.minX.rounded(.down)), bx1 = Int(bound.maxX.rounded(.up)) - 1
+    let by0 = Int(bound.minY.rounded(.down)), by1 = Int(bound.maxY.rounded(.up)) - 1
 
     stamp += 1
     let region = stamp
@@ -222,20 +226,17 @@ final class Flood {
       }
     }
     if stack.isEmpty { return nil }
-    var count = stack.count
     var minX = width, minY = height, maxX = -1, maxY = -1
     while let i = stack.popLast() {
       let x = i % width, y = i / width
       if x == 0 || y == 0 || x == width - 1 || y == height - 1 { return nil }
+      if x < bx0 || x > bx1 || y < by0 || y > by1 { return nil }
       minX = min(minX, x)
       maxX = max(maxX, x)
       minY = min(minY, y)
       maxY = max(maxY, y)
-      if maxX - minX + 1 > maxSpan || maxY - minY + 1 > maxSpan { return nil }
       for n in [i - 1, i + 1, i - width, i + width] where light[n] && mark[n] != region {
         mark[n] = region
-        count += 1
-        if count > maxCount { return nil }
         stack.append(n)
       }
     }
@@ -270,12 +271,50 @@ final class Flood {
       if y < ey1 { reach(x, y + 1) }
     }
 
-    var inside = [Bool](repeating: false, count: (maxX - minX + 1) * (maxY - minY + 1))
-    var k = 0
+    // Each hole is labelled into 8-connected shapes; only lettering-sized
+    // ones join the region.
+    let bw = maxX - minX + 1
+    var inside = [Bool](repeating: false, count: bw * (maxY - minY + 1))
+    stamp += 1
+    let labelled = stamp
+    var shape: [Int] = []
     for y in minY...maxY {
       for x in minX...maxX {
-        inside[k] = mark[y * width + x] != outside
-        k += 1
+        let start = y * width + x
+        if mark[start] == region {
+          inside[(y - minY) * bw + (x - minX)] = true
+          continue
+        }
+        if mark[start] == outside || mark[start] == labelled { continue }
+        mark[start] = labelled
+        stack.removeAll(keepingCapacity: true)
+        stack.append(start)
+        shape.removeAll(keepingCapacity: true)
+        var sx0 = x, sx1 = x, sy0 = y, sy1 = y
+        while let i = stack.popLast() {
+          shape.append(i)
+          let px = i % width, py = i / width
+          sx0 = min(sx0, px)
+          sx1 = max(sx1, px)
+          sy0 = min(sy0, py)
+          sy1 = max(sy1, py)
+          // A hole never touches the box around the region, so its
+          // neighbours stay within minX-1...maxX+1, minY-1...maxY+1.
+          for dy in -1...1 {
+            for dx in -1...1 {
+              let n = i + dy * width + dx
+              if mark[n] != region && mark[n] != outside && mark[n] != labelled {
+                mark[n] = labelled
+                stack.append(n)
+              }
+            }
+          }
+        }
+        let lettering =
+          Double(sy1 - sy0 + 1) <= letterMaxHeight * lineHeight && Double(sx1 - sx0 + 1) <= letterMaxWidth * lineHeight
+        if lettering {
+          for i in shape { inside[(i / width - minY) * bw + (i % width - minX)] = true }
+        }
       }
     }
     return Balloon(minX: minX, minY: minY, maxX: maxX, maxY: maxY, inside: inside)
@@ -359,7 +398,12 @@ func erase(_ b: LetterBubble, page: NSBitmapImageRep, flood: Flood) -> Erased {
   // from just around the box, not the padded box, whose corners can cross
   // the outline of a tight balloon and leak into the page around it.
   var balloon: Balloon? = nil
-  if grey == 1 { balloon = flood.balloon(seeds: box.insetBy(dx: -seedPad, dy: -seedPad), padded: padded) }
+  let lineHeight = b.lineHeight > 0 ? b.lineHeight : box.height
+  let bound = box.insetBy(dx: -balloonReachX * lineHeight, dy: -balloonReachY * lineHeight)
+  if grey == 1 {
+    balloon = flood.balloon(
+      seeds: box.insetBy(dx: -seedPad, dy: -seedPad), bound: bound, lineHeight: lineHeight)
+  }
   if let found = balloon { paintBalloon(found) }
   fill.setFill()
   NSBezierPath(roundedRect: padded, xRadius: eraseRadius, yRadius: eraseRadius).fill()
