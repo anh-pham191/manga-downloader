@@ -323,3 +323,138 @@ func TestSheet_TallPageIsCapped(t *testing.T) {
 		t.Errorf("sheet is %d px tall, want the cell capped near 3 × 360", cfg.Height)
 	}
 }
+
+// balloonOval is a black-outlined ellipse: the outline is the band between
+// the outer radii and the outer radii less stroke; the inside is white.
+type balloonOval struct{ cx, cy, rx, ry, stroke float64 }
+
+// writeBalloonPNG draws a page of grey bg with an optional balloon and
+// black bars standing in for lines of lettering.
+func writeBalloonPNG(t *testing.T, path string, w, h int, bg uint8, oval *balloonOval, bars []image.Rectangle) {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	inEllipse := func(x, y, rx, ry float64) bool {
+		dx, dy := (x+0.5-oval.cx)/rx, (y+0.5-oval.cy)/ry
+		return dx*dx+dy*dy <= 1
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			g := bg
+			if oval != nil && inEllipse(float64(x), float64(y), oval.rx, oval.ry) {
+				g = 0
+				if inEllipse(float64(x), float64(y), oval.rx-oval.stroke, oval.ry-oval.stroke) {
+					g = 255
+				}
+			}
+			img.Pix[y*img.Stride+x] = g
+		}
+	}
+	for _, bar := range bars {
+		for y := bar.Min.Y; y < bar.Max.Y; y++ {
+			for x := bar.Min.X; x < bar.Max.X; x++ {
+				img.Pix[y*img.Stride+x] = 0
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// letterLowerBar letters a page whose bubble box covers only the lower
+// of two bars, as when OCR reads one line of a balloon and misses the
+// other.
+func letterLowerBar(t *testing.T, src, dst string, box [4]float64) {
+	t.Helper()
+	tools := needTools(t)
+	if _, err := tools.Letter(t.Context(), src, dst, []LetterBubble{
+		{ID: "a", Box: box, LineHeight: 20, Text: "Ừ"},
+	}); err != nil {
+		t.Fatalf("Letter: %v", err)
+	}
+}
+
+func rectBox(r image.Rectangle) [4]float64 {
+	return [4]float64{float64(r.Min.X), float64(r.Min.Y), float64(r.Dx()), float64(r.Dy())}
+}
+
+func TestRender_ErasesWholeBalloon(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	upper, lower := image.Rect(230, 222, 370, 246), image.Rect(230, 258, 370, 282)
+	writeBalloonPNG(t, src, 600, 500, 255, &balloonOval{300, 252, 110, 48, 3}, []image.Rectangle{upper, lower})
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	if darkest := greysIn(t, dst, rectBox(upper))[0]; darkest <= 0.9 {
+		t.Errorf("upper bar's darkest pixel %.2f, want it erased (> 0.9)", darkest)
+	}
+	// The outline is 3 px: rows 204–206 and 297–299, columns 190–192 and 407–409.
+	for _, p := range [][2]float64{{300, 205}, {300, 298}, {191, 252}, {408, 252}} {
+		if g := greysIn(t, dst, [4]float64{p[0], p[1], 1, 1})[0]; g >= 0.3 {
+			t.Errorf("outline at %v is %.2f, want it kept (< 0.3)", p, g)
+		}
+	}
+}
+
+func TestRender_TextOnOpenArtFallsBack(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	upper, lower := image.Rect(230, 222, 370, 246), image.Rect(230, 258, 370, 282)
+	writeBalloonPNG(t, src, 600, 500, 128, nil, []image.Rectangle{upper, lower})
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	greys := greysIn(t, dst, rectBox(upper))
+	if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+		t.Errorf("upper bar's brightest pixel %.2f, want it untouched (< 0.3)", brightest)
+	}
+}
+
+func TestRender_BalloonOpenToPageEdgeFallsBack(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	upper, lower := image.Rect(20, 222, 130, 246), image.Rect(20, 258, 130, 282)
+	writeBalloonPNG(t, src, 600, 500, 255, &balloonOval{60, 252, 110, 48, 3}, []image.Rectangle{upper, lower})
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	greys := greysIn(t, dst, rectBox(upper))
+	if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+		t.Errorf("upper bar's brightest pixel %.2f, want it untouched (< 0.3)", brightest)
+	}
+	if lowest := greysIn(t, dst, rectBox(lower)); lowest[len(lowest)/2] <= 0.9 {
+		t.Errorf("lower bar's median %.2f, want the box erased (> 0.9)", lowest[len(lowest)/2])
+	}
+}
+
+func TestRender_TextInLargePanelFallsBack(t *testing.T) {
+	skipWithoutSwiftc(t)
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src.png"), filepath.Join(dir, "out.png")
+	// A white panel inside a 3 px black frame holds a dark figure (enclosed
+	// by the panel's light area) and two lines of text on the open panel.
+	frame := image.Rect(40, 40, 760, 560)
+	figure := image.Rect(500, 300, 600, 480)
+	upper, lower := image.Rect(100, 222, 300, 246), image.Rect(100, 258, 300, 282)
+	bars := []image.Rectangle{
+		image.Rect(frame.Min.X, frame.Min.Y, frame.Max.X, frame.Min.Y+3),
+		image.Rect(frame.Min.X, frame.Max.Y-3, frame.Max.X, frame.Max.Y),
+		image.Rect(frame.Min.X, frame.Min.Y, frame.Min.X+3, frame.Max.Y),
+		image.Rect(frame.Max.X-3, frame.Min.Y, frame.Max.X, frame.Max.Y),
+		figure, upper, lower,
+	}
+	writeBalloonPNG(t, src, 800, 600, 255, nil, bars)
+	letterLowerBar(t, src, dst, rectBox(lower))
+
+	for name, r := range map[string]image.Rectangle{"upper bar": upper, "figure": figure} {
+		greys := greysIn(t, dst, rectBox(r))
+		if brightest := greys[len(greys)-1]; brightest >= 0.3 {
+			t.Errorf("%s's brightest pixel %.2f, want it untouched (< 0.3)", name, brightest)
+		}
+	}
+}

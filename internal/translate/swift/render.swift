@@ -22,6 +22,18 @@ let sizeStep = 0.5
 let lineHeightMultiple = 0.92
 let jpegQuality = 0.92
 
+// Balloon finding: on a white fill, the light area around the recognised
+// lines is filled so lines OCR missed in the same balloon go too.
+let seedPad = 2.0  // px around the box to seed the fill: reaches past glyphs that hug it, but not across a tight outline
+let lightAbove = 0.80  // a grey at or above this is balloon interior; glyph edges fall below it
+// One recognised line of a three- or four-line balloon has a balloon about
+// ten times its padded box, and taller than three box heights; a panel is
+// several times larger again.
+let balloonMaxArea = 16.0  // a fill past this many padded boxes has leaked into a panel or open art
+let balloonMaxSpan = 3.0  // nor may it span more than this many times the padded box's longer side
+let balloonGrowth = 0.5  // inside a balloon the text area may grow this share of the padded box each side
+let balloonTextMargin = 6.0  // px between the text area and the balloon edge, so text and its backing fill clear the outline
+
 let sheetColumns = 4
 let sheetCellWidth = 360.0
 let sheetGap = 12.0
@@ -138,19 +150,232 @@ func ringMedian(_ page: NSBitmapImageRep, _ r: CGRect) -> Double {
   return greys.isEmpty ? 1 : greys[greys.count / 2]
 }
 
-func letterOne(_ b: LetterBubble, page: NSBitmapImageRep) -> Fit {
+// Balloon is the interior found around a bubble's lines, in page pixels
+// over minX...maxX, minY...maxY: inside marks the light interior and the
+// glyphs it encloses.
+struct Balloon {
+  let minX: Int, minY: Int, maxX: Int, maxY: Int
+  let inside: [Bool]
+
+  func contains(_ x: Int, _ y: Int) -> Bool {
+    x >= minX && x <= maxX && y >= minY && y <= maxY && inside[(y - minY) * (maxX - minX + 1) + (x - minX)]
+  }
+
+  // near is inside, dilated by a pixel, so the anti-aliased edges of the
+  // glyphs go with them.
+  func near(_ x: Int, _ y: Int) -> Bool {
+    for dy in -1...1 {
+      for dx in -1...1 where contains(x + dx, y + dy) { return true }
+    }
+    return false
+  }
+}
+
+// Flood holds the untouched page's light map and the scratch space every
+// fill reuses: a fill stamps the pixels it reaches, so no page-sized array
+// is cleared per bubble. Fills are iterative; a balloon can be large.
+final class Flood {
+  let width: Int, height: Int
+  let light: [Bool]
+  var mark: [UInt32]
+  var stamp: UInt32 = 0
+  var stack: [Int] = []
+
+  init(_ page: NSBitmapImageRep) {
+    width = page.pixelsWide
+    height = page.pixelsHigh
+    let row = page.bytesPerRow, step = page.samplesPerPixel
+    let data = page.bitmapData!
+    let threshold = lightAbove * 255
+    var light = [Bool](repeating: false, count: width * height)
+    for y in 0..<height {
+      for x in 0..<width {
+        let p = data + y * row + x * step
+        light[y * width + x] = 0.299 * Double(p[0]) + 0.587 * Double(p[1]) + 0.114 * Double(p[2]) >= threshold
+      }
+    }
+    self.light = light
+    mark = [UInt32](repeating: 0, count: width * height)
+  }
+
+  // balloon fills the light pixels 4-connected to those inside seeds. It
+  // gives up, returning nil, when the fill touches the page border or
+  // outgrows padded's limits: the text then sits on open art or a panel,
+  // not in a closed balloon.
+  func balloon(seeds: CGRect, padded: CGRect) -> Balloon? {
+    let x0 = max(Int(seeds.minX.rounded(.down)), 0), x1 = min(Int(seeds.maxX.rounded(.up)), width) - 1
+    let y0 = max(Int(seeds.minY.rounded(.down)), 0), y1 = min(Int(seeds.maxY.rounded(.up)), height) - 1
+    guard x0 <= x1, y0 <= y1 else { return nil }
+    let maxCount = Int(balloonMaxArea * padded.width * padded.height)
+    let maxSpan = Int(balloonMaxSpan * max(padded.width, padded.height))
+
+    stamp += 1
+    let region = stamp
+    stack.removeAll(keepingCapacity: true)
+    for y in y0...y1 {
+      for x in x0...x1 {
+        let i = y * width + x
+        if light[i] && mark[i] != region {
+          mark[i] = region
+          stack.append(i)
+        }
+      }
+    }
+    if stack.isEmpty { return nil }
+    var count = stack.count
+    var minX = width, minY = height, maxX = -1, maxY = -1
+    while let i = stack.popLast() {
+      let x = i % width, y = i / width
+      if x == 0 || y == 0 || x == width - 1 || y == height - 1 { return nil }
+      minX = min(minX, x)
+      maxX = max(maxX, x)
+      minY = min(minY, y)
+      maxY = max(maxY, y)
+      if maxX - minX + 1 > maxSpan || maxY - minY + 1 > maxSpan { return nil }
+      for n in [i - 1, i + 1, i - width, i + width] where light[n] && mark[n] != region {
+        mark[n] = region
+        count += 1
+        if count > maxCount { return nil }
+        stack.append(n)
+      }
+    }
+
+    // Holes: fill what is not region from the border of the box one pixel
+    // outside the region's; whatever that fill cannot reach is enclosed.
+    // The region never touches the page border, so that box is on the page.
+    let ex0 = minX - 1, ex1 = maxX + 1, ey0 = minY - 1, ey1 = maxY + 1
+    stamp += 1
+    let outside = stamp
+    stack.removeAll(keepingCapacity: true)
+    func reach(_ x: Int, _ y: Int) {
+      let i = y * width + x
+      if mark[i] != region && mark[i] != outside {
+        mark[i] = outside
+        stack.append(i)
+      }
+    }
+    for x in ex0...ex1 {
+      reach(x, ey0)
+      reach(x, ey1)
+    }
+    for y in ey0...ey1 {
+      reach(ex0, y)
+      reach(ex1, y)
+    }
+    while let i = stack.popLast() {
+      let x = i % width, y = i / width
+      if x > ex0 { reach(x - 1, y) }
+      if x < ex1 { reach(x + 1, y) }
+      if y > ey0 { reach(x, y - 1) }
+      if y < ey1 { reach(x, y + 1) }
+    }
+
+    var inside = [Bool](repeating: false, count: (maxX - minX + 1) * (maxY - minY + 1))
+    var k = 0
+    for y in minY...maxY {
+      for x in minX...maxX {
+        inside[k] = mark[y * width + x] != outside
+        k += 1
+      }
+    }
+    return Balloon(minX: minX, minY: minY, maxX: maxX, maxY: maxY, inside: inside)
+  }
+}
+
+// paintBalloon fills the balloon, dilated a pixel but never past its
+// bounding box, one row run at a time.
+func paintBalloon(_ b: Balloon) {
+  NSColor.white.setFill()
+  for y in b.minY...b.maxY {
+    var start = -1
+    for x in b.minX...(b.maxX + 1) {
+      let on = x <= b.maxX && b.near(x, y)
+      if on && start < 0 {
+        start = x
+      } else if !on && start >= 0 {
+        NSRect(x: start, y: y, width: x - start, height: 1).fill()
+        start = -1
+      }
+    }
+  }
+}
+
+// balloonTextArea grows a rect from box, both sides of an axis at once so
+// it stays centred on box, while its new edges stay inside the balloon,
+// up to balloonGrowth of padded each side; then keeps balloonTextMargin.
+func balloonTextArea(_ b: Balloon, box: CGRect, padded: CGRect) -> CGRect {
+  let cx = box.midX, cy = box.midY
+  var halfW = box.width / 2, halfH = box.height / 2
+  let capW = padded.width * (0.5 + balloonGrowth), capH = padded.height * (0.5 + balloonGrowth)
+  func column(_ x: Int) -> Bool {
+    for y in Int((cy - halfH).rounded(.down))..<Int((cy + halfH).rounded(.up)) where !b.contains(x, y) { return false }
+    return true
+  }
+  func row(_ y: Int) -> Bool {
+    for x in Int((cx - halfW).rounded(.down))..<Int((cx + halfW).rounded(.up)) where !b.contains(x, y) { return false }
+    return true
+  }
+  var growX = true, growY = true
+  while growX || growY {
+    if growX {
+      let n = halfW + 1
+      if n > capW || !column(Int((cx - n).rounded(.down))) || !column(Int((cx + n).rounded(.up)) - 1) {
+        growX = false
+      } else {
+        halfW = n
+      }
+    }
+    if growY {
+      let n = halfH + 1
+      if n > capH || !row(Int((cy - n).rounded(.down))) || !row(Int((cy + n).rounded(.up)) - 1) {
+        growY = false
+      } else {
+        halfH = n
+      }
+    }
+  }
+  return CGRect(x: cx - halfW, y: cy - halfH, width: 2 * halfW, height: 2 * halfH)
+    .insetBy(dx: balloonTextMargin, dy: balloonTextMargin)
+}
+
+// Erased is what erasing a bubble leaves for lettering it.
+struct Erased {
+  let fill: NSColor
+  let ink: NSColor
+  let area: CGRect
+}
+
+func erase(_ b: LetterBubble, page: NSBitmapImageRep, flood: Flood) -> Erased {
   guard b.box.count == 4 else { fail("bubble \(b.id): box needs 4 numbers") }
-  var r = CGRect(
-    x: b.box[0] - erasePad, y: b.box[1] - erasePad,
-    width: b.box[2] + 2 * erasePad, height: b.box[3] + 2 * erasePad)
-  let median = ringMedian(page, r)
+  let box = CGRect(x: b.box[0], y: b.box[1], width: b.box[2], height: b.box[3])
+  let padded = box.insetBy(dx: -erasePad, dy: -erasePad)
+  let median = ringMedian(page, padded)
   let grey = median > whiteAbove ? 1 : median
   let fill = NSColor(deviceWhite: grey, alpha: 1)
   let ink = grey < lightTextBelow ? NSColor.white : NSColor.black
-  fill.setFill()
-  NSBezierPath(roundedRect: r, xRadius: eraseRadius, yRadius: eraseRadius).fill()
 
-  r = r.insetBy(dx: -accentRoomX, dy: -r.height * accentRoomY)
+  // Only a white fill is searched for a balloon: on a toned or dark fill
+  // the light pixels are lettering, not a balloon's interior. Seeds come
+  // from just around the box, not the padded box, whose corners can cross
+  // the outline of a tight balloon and leak into the page around it.
+  var balloon: Balloon? = nil
+  if grey == 1 { balloon = flood.balloon(seeds: box.insetBy(dx: -seedPad, dy: -seedPad), padded: padded) }
+  if let found = balloon { paintBalloon(found) }
+  fill.setFill()
+  NSBezierPath(roundedRect: padded, xRadius: eraseRadius, yRadius: eraseRadius).fill()
+
+  var area = padded.insetBy(dx: -accentRoomX, dy: -padded.height * accentRoomY)
+  if let found = balloon {
+    // Both rects are centred on the box, so the larger of each side covers both.
+    let roomy = balloonTextArea(found, box: box, padded: padded)
+    let w = max(area.width, roomy.width), h = max(area.height, roomy.height)
+    area = CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
+  }
+  return Erased(fill: fill, ink: ink, area: area)
+}
+
+func letterOne(_ b: LetterBubble, _ e: Erased) -> Fit {
+  let r = e.area
   // Lowercase marks a handwritten note; speech is lettered in capitals.
   let handwritten = b.text.rangeOfCharacter(from: .lowercaseLetters) != nil
   let fontName = handwritten ? "ChalkboardSE-Regular" : "ChalkboardSE-Bold"
@@ -165,7 +390,7 @@ func letterOne(_ b: LetterBubble, page: NSBitmapImageRep) -> Fit {
   var fits = false
   while true {
     guard let font = NSFont(name: fontName, size: size) else { fail("font \(fontName) is missing") }
-    attrs = [.font: font, .paragraphStyle: para, .foregroundColor: ink]
+    attrs = [.font: font, .paragraphStyle: para, .foregroundColor: e.ink]
     height = (b.text as NSString).boundingRect(
       with: CGSize(width: r.width, height: 10000), options: [.usesLineFragmentOrigin], attributes: attrs
     ).height
@@ -178,7 +403,7 @@ func letterOne(_ b: LetterBubble, page: NSBitmapImageRep) -> Fit {
   // Text that overflows the erased box would sit on the art; fill behind
   // the area actually drawn as well.
   let textRect = CGRect(x: r.minX, y: r.midY - height / 2, width: r.width, height: height)
-  fill.setFill()
+  e.fill.setFill()
   NSBezierPath(roundedRect: textRect.insetBy(dx: -2, dy: -2), xRadius: eraseRadius, yRadius: eraseRadius).fill()
   (b.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: attrs)
   return Fit(id: b.id, size: size, fit: fits)
@@ -195,9 +420,13 @@ func letter(src: String, dst: String, bubblesPath: String) {
   let image = loadImage(src)
   let page = copyOf(image)
   let out = copyOf(image)
+  let flood = Flood(page)
   var report: [Fit] = []
+  // Every bubble is erased before any is lettered: a balloon shared by two
+  // bubbles must not wipe the text of the one lettered first.
   drawFlipped(out) {
-    for b in bubbles { report.append(letterOne(b, page: page)) }
+    let erased = bubbles.map { erase($0, page: page, flood: flood) }
+    for (b, e) in zip(bubbles, erased) { report.append(letterOne(b, e)) }
   }
   write(out, to: dst)
   do {
