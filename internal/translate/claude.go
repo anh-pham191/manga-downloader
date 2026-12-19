@@ -18,7 +18,7 @@ import (
 // work folder; its pages are in Dir/src.
 type TranslateRequest struct {
 	Dir, Style string
-	Bubbles    []Bubble
+	Lines      []TextLine
 }
 
 // ReviewRequest is one lettered chapter to review. The English pages are
@@ -32,9 +32,10 @@ type ReviewRequest struct {
 	OutNames   map[string]string
 }
 
-// Translator translates and reviews whole chapters.
+// Translator translates and reviews whole chapters. Translate groups the
+// lines into blocks and translates each block.
 type Translator interface {
-	Translate(ctx context.Context, r TranslateRequest) ([]Text, error)
+	Translate(ctx context.Context, r TranslateRequest) ([]Block, error)
 	Review(ctx context.Context, r ReviewRequest) (ReviewResult, error)
 }
 
@@ -49,8 +50,8 @@ type Claude struct {
 // takes minutes, but a stuck CLI must not hold a worker for ever.
 const callTimeout = 10 * time.Minute
 
-// Translate returns one Text per bubble, in the order of r.Bubbles.
-func (c Claude) Translate(ctx context.Context, r TranslateRequest) ([]Text, error) {
+// Translate returns the model's blocks, checked against r.Lines.
+func (c Claude) Translate(ctx context.Context, r TranslateRequest) ([]Block, error) {
 	dir, err := filepath.Abs(r.Dir)
 	if err != nil {
 		return nil, err
@@ -67,7 +68,14 @@ func (c Claude) Translate(ctx context.Context, r TranslateRequest) ([]Text, erro
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return nil, fmt.Errorf("translate: reply: %w", err)
 	}
-	return checkTexts(r.Bubbles, reply.Texts)
+	blocks := make([]Block, len(reply.Blocks))
+	for i, b := range reply.Blocks {
+		blocks[i] = Block{Lines: b.Lines, VI: b.VI, Skip: b.Skip}
+	}
+	if err := checkBlocks(r.Lines, blocks); err != nil {
+		return nil, err
+	}
+	return blocks, nil
 }
 
 // Review returns the reviewer's fixes and hold verdict for a chapter.
@@ -102,7 +110,7 @@ type cliResult struct {
 }
 
 // run makes one call and returns the structured reply. The prompt goes
-// on stdin because a chapter's bubbles can pass the argv size limit.
+// on stdin because a chapter's lines can pass the argv size limit.
 func (c Claude) run(ctx context.Context, dir, schema, prompt string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -167,9 +175,8 @@ func (c Claude) run(ctx context.Context, dir, schema, prompt string) (json.RawMe
 	return nil, errors.New("claude: reply has no structured output")
 }
 
-// checkTexts holds the reply to the bubbles asked for: every id exactly
-// once, no others, and text for every bubble not skipped. The result is
-// in bubble order.
+// checkTexts holds texts to bubbles: every id exactly once, no others,
+// and text for every bubble not skipped. The result is in bubble order.
 func checkTexts(bubbles []Bubble, got []textJSON) ([]Text, error) {
 	byID := map[string]textJSON{}
 	var unknown, dup, empty []string

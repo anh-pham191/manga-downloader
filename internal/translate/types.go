@@ -17,6 +17,25 @@ type PageLines struct {
 	Lines         []Line
 }
 
+// TextLine is one recognised line as the translator sees it. Hint is
+// the id of the bubble Group put the line in.
+type TextLine struct {
+	ID   string // "<page stem>-L<NN>", NN from 01 in (y, x) reading order
+	Page string
+	Box  [4]float64 // x, y, w, h in pixels, origin top left
+	Text string
+	Hint string
+}
+
+// Block is the translator's grouping of lines that read as one balloon,
+// caption or label: they are erased and lettered together. Skip leaves
+// them as the original art.
+type Block struct {
+	Lines []string // line ids, all on one page
+	VI    string
+	Skip  bool
+}
+
 // Bubble is a group of lines that read as one balloon or caption.
 type Bubble struct {
 	ID         string // "<page stem>-<NN>", NN from 01 in reading order
@@ -24,6 +43,7 @@ type Bubble struct {
 	Box        [4]float64 // x, y, w, h in pixels, origin top left
 	LineHeight float64
 	EN         string
+	Lines      []string `json:",omitempty"` // line ids; absent in chapters translated before lines.json
 }
 
 // LetterBubble is one area to erase and the text to letter into it.

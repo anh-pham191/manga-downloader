@@ -24,6 +24,7 @@ func TestGroup_StackedLinesFormOneBubble(t *testing.T) {
 		Box:        [4]float64{100, 100, 80, 64},
 		LineHeight: 20,
 		EN:         "A B C",
+		Lines:      []string{"001-L01", "001-L02", "001-L03"},
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Group() = %+v, want %+v", got, want)

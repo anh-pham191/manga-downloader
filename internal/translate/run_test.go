@@ -97,32 +97,47 @@ func (f *fakeHelpers) calls() int {
 	return n
 }
 
-// fakeTranslator translates each bubble as "VI " + its English and
-// returns a canned review. failDir and failReview make it fail.
+// fakeTranslator takes each hint group as one block, translated as
+// "VI " + its lines' text, unless blocks is set; skip is keyed by hint.
+// It returns a canned review. failDir and failReview make it fail.
 type fakeTranslator struct {
 	mu         sync.Mutex
 	translates int
 	reviews    int
 	skip       map[string]bool
+	blocks     func([]TextLine) []Block
 	review     ReviewResult
 	failDir    string
 	failReview bool
-	reviewed   ReviewRequest // the last review request
+	translated TranslateRequest // the last translate request
+	reviewed   ReviewRequest    // the last review request
 }
 
-func (f *fakeTranslator) Translate(_ context.Context, r TranslateRequest) ([]Text, error) {
+func (f *fakeTranslator) Translate(_ context.Context, r TranslateRequest) ([]Block, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.translates++
+	f.translated = r
 	if r.Style == "" {
 		return nil, errors.New("no style")
 	}
 	if f.failDir != "" && filepath.Base(r.Dir) == f.failDir {
 		return nil, errors.New("usage limit reached")
 	}
-	var out []Text
-	for _, b := range r.Bubbles {
-		out = append(out, Text{ID: b.ID, VI: "VI " + b.EN, Skip: f.skip[b.ID]})
+	if f.blocks != nil {
+		return f.blocks(r.Lines), nil
+	}
+	var out []Block
+	at := map[string]int{}
+	for _, l := range r.Lines {
+		i, ok := at[l.Hint]
+		if !ok {
+			i = len(out)
+			at[l.Hint] = i
+			out = append(out, Block{VI: "VI", Skip: f.skip[l.Hint]})
+		}
+		out[i].Lines = append(out[i].Lines, l.ID)
+		out[i].VI += " " + l.Text
 	}
 	return out, nil
 }
@@ -212,7 +227,7 @@ func TestRun_FullChapterBecomesReady(t *testing.T) {
 		t.Fatalf("statuses = %+v", sts)
 	}
 	dir := filepath.Join(work, "chap-0001")
-	for _, f := range []string{"READY", "ocr.json", "bubbles.json", "vi.json", "fit.json", "review.json", "sheet.jpg", ".rendered"} {
+	for _, f := range []string{"READY", "ocr.json", "lines.json", "bubbles.json", "vi.json", "fit.json", "review.json", "sheet.jpg", ".rendered"} {
 		if !onDisk(t, filepath.Join(dir, f)) {
 			t.Errorf("%s missing", f)
 		}
@@ -570,5 +585,129 @@ func TestRun_EmptyReviewFixSkipsBubble(t *testing.T) {
 	}
 	if x := readTexts(t, filepath.Join(work, "chap-0001", "vi.json"))["001-01"]; !x.Skip {
 		t.Errorf("vi.json 001-01 = %+v, want skipped", x)
+	}
+}
+
+func TestRun_TranslatorDecidesTheBlocks(t *testing.T) {
+	// Group joins the two stacked lines; the translator splits them into
+	// a title and a caption, and they are lettered apart.
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	h := &fakeHelpers{lines: map[string][]Line{"001.jpg": stack(100, []float64{100, 122}, []string{"TITLE", "CAPTION"})}}
+	tr := &fakeTranslator{blocks: func(ls []TextLine) []Block {
+		return []Block{{Lines: []string{ls[1].ID}, VI: "CHÚ THÍCH"}, {Lines: []string{ls[0].ID}, VI: "TỰA"}}
+	}}
+	sts := runFakes(t, pages, work, h, tr, 0, 0)
+	if sts[0].State != "ready" {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	got := tr.translated.Lines
+	if len(got) != 2 || got[0].ID != "001-L01" || got[1].ID != "001-L02" ||
+		got[0].Hint != "001-01" || got[1].Hint != "001-01" || got[0].Text != "TITLE" {
+		t.Fatalf("translate request lines = %+v", got)
+	}
+	lettered := h.lettered["001.jpg"]
+	if len(lettered) != 2 || lettered[0].ID != "001-01" || lettered[0].Text != "TỰA" ||
+		lettered[1].ID != "001-02" || lettered[1].Text != "CHÚ THÍCH" || lettered[1].Box != [4]float64{100, 122, 80, 20} {
+		t.Errorf("lettered = %+v", lettered)
+	}
+	var stored []TextLine
+	data, err := os.ReadFile(filepath.Join(work, "chap-0001", "lines.json"))
+	if err != nil || json.Unmarshal(data, &stored) != nil || len(stored) != 2 {
+		t.Errorf("lines.json = %s, %v", data, err)
+	}
+}
+
+func TestRun_BadBlocksFailTheChapter(t *testing.T) {
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	tr := &fakeTranslator{blocks: func([]TextLine) []Block { return nil }}
+	sts := runFakes(t, pages, work, &fakeHelpers{}, tr, 0, 0)
+	if sts[0].State != "failed" || sts[0].Err == nil || !strings.Contains(sts[0].Err.Error(), "missing line ids 001-L01") {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	for _, f := range []string{"bubbles.json", "vi.json"} {
+		if onDisk(t, filepath.Join(work, "chap-0001", f)) {
+			t.Errorf("%s written for bad blocks", f)
+		}
+	}
+}
+
+func TestRun_SkippedPageIsCopiedUnchanged(t *testing.T) {
+	// The translator leaves the cover alone: every line on it is skipped.
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg", "002.jpg"}})
+	h := &fakeHelpers{lines: map[string][]Line{"001.jpg": {
+		{X: 10, Y: 10, W: 300, H: 60, Text: "TITLE"},
+		{X: 10, Y: 900, W: 200, H: 20, Text: "VOLUME 1"},
+	}}}
+	tr := &fakeTranslator{blocks: func(ls []TextLine) []Block {
+		var out []Block
+		for _, l := range ls {
+			out = append(out, Block{Lines: []string{l.ID}, VI: "VI " + l.Text, Skip: l.Page == "001.jpg"})
+		}
+		return out
+	}}
+	sts := runFakes(t, pages, work, h, tr, 0, 0)
+	if sts[0].State != "ready" {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	want, _ := os.ReadFile(filepath.Join(pages, "chap-0001", "001.jpg"))
+	got, err := os.ReadFile(filepath.Join(work, "chap-0001", "out", "001.jpg"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("out/001.jpg = %q, %v; want %q", got, err, want)
+	}
+	if h.letters["001.jpg"] != 0 || h.letters["002.jpg"] != 1 {
+		t.Errorf("letters = %v, want only 002.jpg", h.letters)
+	}
+}
+
+func TestRun_OldFormatChapterIsNotRetranslated(t *testing.T) {
+	// A chapter translated before lines.json existed: bubbles.json from
+	// Group with no line ids, vi.json, and no lines.json.
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	runFakes(t, pages, work, &fakeHelpers{}, &fakeTranslator{failReview: true}, 0, 0)
+	dir := filepath.Join(work, "chap-0001")
+	if err := os.Remove(filepath.Join(dir, "lines.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkJSON(t, filepath.Join(dir, "bubbles.json"), []Bubble{{ID: "001-01", Page: "001.jpg", Box: [4]float64{10, 10, 100, 20}, LineHeight: 20, EN: "HELLO THERE"}})
+	writeWorkJSON(t, filepath.Join(dir, "vi.json"), []Text{{ID: "001-01", VI: "CŨ"}})
+	if err := os.Remove(filepath.Join(dir, ".rendered")); err != nil {
+		t.Fatal(err)
+	}
+
+	h, tr := &fakeHelpers{}, &fakeTranslator{}
+	sts := runFakes(t, pages, work, h, tr, 0, 0)
+	if sts[0].State != "ready" {
+		t.Fatalf("statuses = %+v", sts)
+	}
+	if tr.translates != 0 || tr.reviews != 1 {
+		t.Errorf("translate %d, review %d; want 0 and 1", tr.translates, tr.reviews)
+	}
+	if onDisk(t, filepath.Join(dir, "lines.json")) {
+		t.Error("lines.json written for an old-format chapter")
+	}
+	if got := h.lettered["001.jpg"]; len(got) != 1 || got[0].Text != "CŨ" {
+		t.Errorf("lettered = %+v", got)
+	}
+}
+
+func TestRun_LinesWithoutTextsAreTranslatedOnce(t *testing.T) {
+	pages, work := fixture(t, map[string][]string{"chap-0001": {"001.jpg"}})
+	sts := runFakes(t, pages, work, &fakeHelpers{}, &fakeTranslator{failDir: "chap-0001"}, 0, 0)
+	dir := filepath.Join(work, "chap-0001")
+	if sts[0].State != "failed" || !onDisk(t, filepath.Join(dir, "lines.json")) || onDisk(t, filepath.Join(dir, "vi.json")) {
+		t.Fatalf("first run: %+v", sts)
+	}
+	// The stored lines are what the translator gets on resume.
+	writeWorkJSON(t, filepath.Join(dir, "lines.json"), []TextLine{
+		{ID: "001-L01", Page: "001.jpg", Box: [4]float64{10, 10, 100, 20}, Text: "STORED", Hint: "001-01"},
+	})
+
+	h, tr := &fakeHelpers{}, &fakeTranslator{}
+	sts = runFakes(t, pages, work, h, tr, 0, 0)
+	if sts[0].State != "ready" || tr.translates != 1 || h.ocrs != 0 {
+		t.Fatalf("second run: %+v, translates %d, ocrs %d", sts, tr.translates, h.ocrs)
+	}
+	if got := h.lettered["001.jpg"]; len(got) != 1 || got[0].Text != "VI STORED" {
+		t.Errorf("lettered = %+v", got)
 	}
 }

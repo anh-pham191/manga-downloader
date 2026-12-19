@@ -56,6 +56,7 @@ const (
 	copiedMark   = ".copied"
 	renderedMark = ".rendered"
 	ocrFile      = "ocr.json"
+	linesFile    = "lines.json"
 	bubblesFile  = "bubbles.json"
 	viFile       = "vi.json"
 	fitFile      = "fit.json"
@@ -271,22 +272,17 @@ func (c chapter) steps(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
+	if !done(c.path(viFile)) {
+		if err := c.translate(ctx, lines); err != nil {
+			return nil, err
+		}
+	}
 	var bubbles []Bubble
-	err = c.step(bubblesFile, &bubbles, func() (any, error) {
-		return Group(lines), nil
-	})
-	if err != nil {
+	if err := readJSON(c.path(bubblesFile), &bubbles); err != nil {
 		return nil, err
 	}
-
 	var texts []Text
-	err = c.step(viFile, &texts, func() (any, error) {
-		if len(bubbles) == 0 {
-			return []Text{}, nil
-		}
-		return c.o.Translator.Translate(ctx, TranslateRequest{Dir: c.dir, Style: c.style, Bubbles: bubbles})
-	})
-	if err != nil {
+	if err := readJSON(c.path(viFile), &texts); err != nil {
 		return nil, err
 	}
 	if err := checkStoredTexts(bubbles, texts); err != nil {
@@ -354,6 +350,37 @@ func (c chapter) steps(ctx context.Context) ([]string, error) {
 		}
 	}
 	return nil, writeAtomic(c.path(readyFile), nil)
+}
+
+// translate writes bubbles.json and vi.json from the translator's
+// blocks over the chapter's lines (lines.json, made once from the OCR).
+// vi.json goes last, so it marks the step done; a chapter translated
+// before lines.json existed has vi.json and never comes here.
+func (c chapter) translate(ctx context.Context, ocr []PageLines) error {
+	var lines []TextLine
+	err := c.step(linesFile, &lines, func() (any, error) {
+		if got := textLines(ocr); got != nil {
+			return got, nil
+		}
+		return []TextLine{}, nil
+	})
+	if err != nil {
+		return err
+	}
+	bubbles, texts := []Bubble{}, []Text{}
+	if len(lines) > 0 {
+		blocks, err := c.o.Translator.Translate(ctx, TranslateRequest{Dir: c.dir, Style: c.style, Lines: lines})
+		if err != nil {
+			return err
+		}
+		if bubbles, texts, err = buildBubbles(lines, blocks); err != nil {
+			return err
+		}
+	}
+	if err := writeJSON(c.path(bubblesFile), bubbles); err != nil {
+		return err
+	}
+	return writeJSON(c.path(viFile), texts)
 }
 
 // step loads name into v when it exists; otherwise it runs produce, writes

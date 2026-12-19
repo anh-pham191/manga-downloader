@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"math"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -20,16 +21,16 @@ var (
 	translateSchema = compactJSON(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["texts"],
+  "required": ["blocks"],
   "properties": {
-    "texts": {
+    "blocks": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "vi", "skip"],
+        "required": ["lines", "vi", "skip"],
         "properties": {
-          "id": {"type": "string"},
+          "lines": {"type": "array", "items": {"type": "string"}},
           "vi": {"type": "string"},
           "skip": {"type": "boolean"}
         }
@@ -66,9 +67,9 @@ var (
 // model can hand them straight to the Read tool; it has no tool to list
 // a folder.
 type promptData struct {
-	Target, Style                    string
-	SrcPages, OutPages               []string
-	BubblesJSON, TextsJSON, FitsJSON string
+	Target, Style                               string
+	SrcPages, OutPages                          []string
+	LinesJSON, BubblesJSON, TextsJSON, FitsJSON string
 }
 
 // The JSON the model reads and writes: lowercase keys, and no layout
@@ -77,6 +78,21 @@ type bubbleJSON struct {
 	ID   string `json:"id"`
 	Page string `json:"page"`
 	EN   string `json:"en"`
+}
+
+// lineJSON rounds the box to whole pixels: fractions only cost tokens.
+type lineJSON struct {
+	ID   string `json:"id"`
+	Page string `json:"page"`
+	Box  [4]int `json:"box"`
+	Text string `json:"text"`
+	Hint string `json:"hint"`
+}
+
+type blockJSON struct {
+	Lines []string `json:"lines"`
+	VI    string   `json:"vi"`
+	Skip  bool     `json:"skip"`
 }
 
 type textJSON struct {
@@ -98,7 +114,7 @@ type fixJSON struct {
 }
 
 type translateReply struct {
-	Texts []textJSON `json:"texts"`
+	Blocks []blockJSON `json:"blocks"`
 }
 
 type reviewReply struct {
@@ -109,10 +125,10 @@ type reviewReply struct {
 
 func translatePrompt(dir string, r TranslateRequest) (string, error) {
 	return renderPrompt("translate.md", promptData{
-		Target:      TargetLang,
-		Style:       r.Style,
-		SrcPages:    pagePaths(filepath.Join(dir, "src"), r.Bubbles),
-		BubblesJSON: bubblesJSON(r.Bubbles),
+		Target:    TargetLang,
+		Style:     r.Style,
+		SrcPages:  pagePaths(filepath.Join(dir, "src"), linePages(r.Lines)),
+		LinesJSON: linesJSON(r.Lines),
 	})
 }
 
@@ -128,7 +144,7 @@ func reviewPrompt(dir string, r ReviewRequest) (string, error) {
 	return renderPrompt("review.md", promptData{
 		Target:      TargetLang,
 		Style:       r.Style,
-		SrcPages:    pagePaths(filepath.Join(dir, "src"), r.Bubbles),
+		SrcPages:    pagePaths(filepath.Join(dir, "src"), bubblePages(r.Bubbles)),
 		OutPages:    outPagePaths(filepath.Join(dir, "out"), r.Bubbles, r.OutNames),
 		BubblesJSON: bubblesJSON(r.Bubbles),
 		TextsJSON:   jsonLines(texts),
@@ -144,16 +160,32 @@ func renderPrompt(name string, d promptData) (string, error) {
 	return b.String(), nil
 }
 
-// pagePaths lists each page that has bubbles once, in first-seen order.
-// A page without text needs nothing from the model, so it is not listed.
-func pagePaths(dir string, bubbles []Bubble) []string {
+// pagePaths lists each page once, in first-seen order. Only pages with
+// text are passed in: a page without text needs nothing from the model.
+func pagePaths(dir string, pages []string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, b := range bubbles {
-		if !seen[b.Page] {
-			seen[b.Page] = true
-			out = append(out, filepath.Join(dir, b.Page))
+	for _, p := range pages {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, filepath.Join(dir, p))
 		}
+	}
+	return out
+}
+
+func bubblePages(bubbles []Bubble) []string {
+	out := make([]string, len(bubbles))
+	for i, b := range bubbles {
+		out[i] = b.Page
+	}
+	return out
+}
+
+func linePages(lines []TextLine) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l.Page
 	}
 	return out
 }
@@ -161,7 +193,7 @@ func pagePaths(dir string, bubbles []Bubble) []string {
 // outPagePaths is pagePaths for the lettered pages, under their out/
 // names.
 func outPagePaths(dir string, bubbles []Bubble, names map[string]string) []string {
-	src := pagePaths("", bubbles)
+	src := pagePaths("", bubblePages(bubbles))
 	out := make([]string, len(src))
 	for i, p := range src {
 		if n, ok := names[p]; ok {
@@ -170,6 +202,18 @@ func outPagePaths(dir string, bubbles []Bubble, names map[string]string) []strin
 		out[i] = filepath.Join(dir, p)
 	}
 	return out
+}
+
+func linesJSON(lines []TextLine) string {
+	ls := make([]lineJSON, len(lines))
+	for i, l := range lines {
+		var box [4]int
+		for j, v := range l.Box {
+			box[j] = int(math.Round(v))
+		}
+		ls[i] = lineJSON{ID: l.ID, Page: l.Page, Box: box, Text: l.Text, Hint: l.Hint}
+	}
+	return jsonLines(ls)
 }
 
 func bubblesJSON(bubbles []Bubble) string {

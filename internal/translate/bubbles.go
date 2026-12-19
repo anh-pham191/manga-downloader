@@ -34,7 +34,11 @@ const (
 // whose last line sits just above it and roughly centred on it; this
 // keeps neighbouring balloons apart even when their lines interleave in
 // y. Bubble IDs number each page's groups from 01 in the order they
-// start. A page with no lines gives no bubbles.
+// start, and each bubble lists the ids of its lines (see lineID). A page
+// with no lines gives no bubbles.
+//
+// The grouping is geometry only, so it is a hint for the translator,
+// which decides the blocks that are erased and lettered together.
 func Group(pages []PageLines) []Bubble {
 	var bubbles []Bubble
 	for _, p := range pages {
@@ -44,43 +48,71 @@ func Group(pages []PageLines) []Bubble {
 }
 
 func groupPage(p PageLines) []Bubble {
-	lines := append([]Line(nil), p.Lines...)
-	sort.SliceStable(lines, func(i, j int) bool {
-		if lines[i].Y != lines[j].Y {
-			return lines[i].Y < lines[j].Y
-		}
-		return lines[i].X < lines[j].X
-	})
+	lines := readingOrder(p.Lines)
 
-	var groups [][]Line
-	for _, l := range lines {
+	var groups [][]int // indexes into lines, each group in reading order
+	for i, l := range lines {
 		joined := false
 		for g := len(groups) - 1; g >= 0; g-- {
-			if follows(groups[g][len(groups[g])-1], l) {
-				groups[g] = append(groups[g], l)
+			if follows(lines[groups[g][len(groups[g])-1]], l) {
+				groups[g] = append(groups[g], i)
 				joined = true
 				break
 			}
 		}
 		if !joined {
-			groups = append(groups, []Line{l})
+			groups = append(groups, []int{i})
 		}
 	}
 
-	groups = mergeOverlapping(groups)
+	groups = mergeOverlapping(lines, groups)
 
-	stem := strings.TrimSuffix(p.Page, filepath.Ext(p.Page))
+	stem := pageStem(p.Page)
 	bubbles := make([]Bubble, len(groups))
 	for i, g := range groups {
-		bubbles[i] = Bubble{
-			ID:         fmt.Sprintf("%s-%02d", stem, i+1),
-			Page:       p.Page,
-			Box:        unionBox(g),
-			LineHeight: meanHeight(g),
-			EN:         joinText(g),
+		members := make([]Line, len(g))
+		ids := make([]string, len(g))
+		for j, k := range g {
+			members[j] = lines[k]
+			ids[j] = lineID(stem, k)
 		}
+		bubbles[i] = bubbleFrom(fmt.Sprintf("%s-%02d", stem, i+1), p.Page, members)
+		bubbles[i].Lines = ids
 	}
 	return bubbles
+}
+
+// readingOrder returns a copy of lines sorted by (y, x). Line ids and
+// the hint grouping both number lines in this order.
+func readingOrder(lines []Line) []Line {
+	out := append([]Line(nil), lines...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Y != out[j].Y {
+			return out[i].Y < out[j].Y
+		}
+		return out[i].X < out[j].X
+	})
+	return out
+}
+
+// bubbleFrom builds a bubble covering lines, which are in reading order.
+func bubbleFrom(id, page string, lines []Line) Bubble {
+	return Bubble{
+		ID:         id,
+		Page:       page,
+		Box:        unionBox(lines),
+		LineHeight: meanHeight(lines),
+		EN:         joinText(lines),
+	}
+}
+
+func pageStem(page string) string {
+	return strings.TrimSuffix(page, filepath.Ext(page))
+}
+
+// lineID names the i-th line (from 0) of a page in reading order.
+func lineID(stem string, i int) string {
+	return fmt.Sprintf("%s-L%02d", stem, i+1)
 }
 
 // follows reports whether next continues the bubble whose last line is
@@ -100,22 +132,25 @@ func follows(last, next Line) bool {
 
 // mergeOverlapping joins groups whose boxes overlap: lettering them
 // separately would draw one text block over the other. A merged group
-// keeps the earlier group's place and reads its lines in (y, x) order.
-func mergeOverlapping(groups [][]Line) [][]Line {
+// keeps the earlier group's place and reads its lines in (y, x) order,
+// which is index order because lines is sorted.
+func mergeOverlapping(lines []Line, groups [][]int) [][]int {
+	pick := func(g []int) []Line {
+		out := make([]Line, len(g))
+		for i, k := range g {
+			out[i] = lines[k]
+		}
+		return out
+	}
 	for merged := true; merged; {
 		merged = false
 		for i := 0; i < len(groups) && !merged; i++ {
 			for j := i + 1; j < len(groups); j++ {
-				if !sameBlock(groups[i], groups[j]) {
+				if !sameBlock(pick(groups[i]), pick(groups[j])) {
 					continue
 				}
 				g := append(groups[i], groups[j]...)
-				sort.SliceStable(g, func(a, b int) bool {
-					if g[a].Y != g[b].Y {
-						return g[a].Y < g[b].Y
-					}
-					return g[a].X < g[b].X
-				})
+				sort.Ints(g)
 				groups[i] = g
 				groups = append(groups[:j], groups[j+1:]...)
 				merged = true

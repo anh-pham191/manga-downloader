@@ -8,10 +8,13 @@ pages: the input is a folder of `chap-NNNN/` page folders.
 
 - **The work folder is the contract between steps** (see `run.go` and the
   plan): `style.md` at the root; per chapter `src/`, `ocr.json`,
-  `bubbles.json`, `vi.json`, `out/`, `fit.json`, `sheet.jpg`, `review.json`,
-  then `READY` (with `NOTES` when the reviewer listed minor leftovers) or
-  `HELD`, and `PACKED` after packing. A step is done when its
-  output exists; every output is written as `.part` and renamed.
+  `lines.json`, then `bubbles.json` and `vi.json` written together from the
+  translator's blocks (`vi.json` last, so it marks the step done), `out/`,
+  `fit.json`, `sheet.jpg`, `review.json`, then `READY` (with `NOTES` when the
+  reviewer listed minor leftovers) or `HELD`, and `PACKED` after packing. A
+  step is done when its output exists; every output is written as `.part`
+  and renamed. A chapter translated before `lines.json` existed has
+  `bubbles.json` and `vi.json` without it, and resumes from them.
 - **Deleting a step's output means deleting every later output too.** A
   resumed chapter trusts what is on disk; `vi.json` and `review.json` that
   no longer match `bubbles.json` fail the chapter.
@@ -27,6 +30,8 @@ pages: the input is a folder of `chap-NNNN/` page folders.
 ## Traps
 
 - Vision splits hyphenated words across lines; `Group` rejoins them.
+- `Group` is only a hint; the translator's blocks decide what is erased and
+  lettered together.
 - `render` writes its destination atomically and picks the format from the
   extension, so pass real page names (into `out.part/`), not `.part` files.
   It writes only JPEG and PNG: a lettered `.webp` or `.gif` page is

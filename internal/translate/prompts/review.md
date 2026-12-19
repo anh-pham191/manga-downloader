@@ -49,7 +49,7 @@ Return a fix for a bubble when:
 - **the form of address or pronoun is wrong** for who is speaking to whom, or does not match the rest of the chapter;
 - **the capitalisation does not match the source bubble:** capitals for a bubble in capitals, sentence case for a handwritten note or side comment;
 - **`fit` is false:** give shorter text that keeps the meaning, clearly shorter than the current text;
-- **a skipped bubble is not a sound effect drawn as art:** give its translation.
+- **a skipped bubble is not a sound effect drawn as art,** and is not on a page the translator left alone (see below): give its translation.
 
 To drop a bubble that is not text at all (recognition misread part of the art, and the English page has no words there), give a fix with an empty `vi`: the original art is then left as it was.
 
@@ -64,5 +64,7 @@ A chapter that is held is not added to the reader's library, so hold only when a
 - a balloon left blank, or a whole balloon of dialogue still in English.
 
 Do not hold for small leftovers that cannot be fixed by text: a sound effect, a one- or two-word shout, a short side note or label that recognition missed and is still in English; faint marks around an erased area; a plain white or grey box behind text that sat on screentone or shading (the accepted fan-scan style). List each of these in `reasons` with `hold` false; they are kept as notes.
+
+The translator leaves alone the pages that are not part of the story: covers, back covers, tables of contents, publisher and credit pages, advertisements and translator's notes. English left on such a page is expected; it is not a reason to hold, to note or to fix.
 
 Give one entry in `reasons` per problem, in English, naming the page and the bubble id where there is one. A bubble that does not fit is fixed with shorter text, not held. When there is nothing to note, `reasons` is an empty list. When nothing needs fixing, `fixes` is an empty list.

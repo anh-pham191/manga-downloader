@@ -435,7 +435,9 @@ command-line tools and a logged-in `claude`).
    address, swearing level and name spellings, so every chapter sounds the same.
 3. Run `downloader translate --name "<Title>" --pages <pages> --from 34 --to 50`.
    Each chapter is recognised, translated and lettered, then reviewed once by a
-   second `claude -p` call, which fixes bad bubbles. Chapters end `READY` or
+   second `claude -p` call, which fixes bad bubbles. Pages that are not part of
+   the story (covers, contents, credits, ads, translator's notes) are left in
+   English. Chapters end `READY` or
    `HELD` (reasons in the `HELD` file); a rerun resumes where it stopped.
 4. Look at each chapter's `sheet.jpg`, then run
    `downloader translate-pack --name "<Title>"` to add the ready chapters to
