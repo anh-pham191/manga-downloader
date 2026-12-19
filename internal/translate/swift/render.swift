@@ -29,7 +29,7 @@ let lightAbove = 0.80  // a grey at or above this is balloon interior; glyph edg
 // OCR that reads part of a balloon misses a few lines of it at most, so the
 // balloon lies within a few line heights of the box; a fill that reaches
 // further has leaked through a gap in the outline into the panel.
-let balloonReachX = 3.0  // line heights a balloon may extend left and right of the box
+let balloonReachX = 4.0  // line heights a balloon may extend left and right of the box
 let balloonReachY = 4.0  // line heights a balloon may extend above and below the box
 // An enclosed dark shape is erased only when it is lettering-sized: a letter
 // or a short word. Frame lines, hair and heads joined to a balloon are larger.
