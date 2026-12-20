@@ -423,3 +423,24 @@ those tests fail red — update the selectors in
 
 MIT. Use it for your own archive of titles you have legitimate
 access to. Don't redistribute downloaded content.
+
+## Translating chapters
+
+When a series only exists in English past some chapter, `translate` letters
+Vietnamese text into the English pages (macOS only; needs the Xcode
+command-line tools and a logged-in `claude`).
+
+1. Put the English pages in `<pages>/chap-NNNN/001.jpg …`.
+2. Write `downloads/translate/<Title>/style.md`: the series' genre, voice, forms of
+   address, swearing level and name spellings, so every chapter sounds the same.
+3. Run `downloader translate --name "<Title>" --pages <pages> --from 34 --to 50`.
+   Each chapter is recognised, translated and lettered, then reviewed once by a
+   second `claude -p` call, which fixes bad bubbles. Pages that are not part of
+   the story (covers, contents, credits, ads, translator's notes) are left in
+   English. Chapters end `READY` or
+   `HELD` (reasons in the `HELD` file); a rerun resumes where it stopped.
+4. Look at each chapter's `sheet.jpg`, then run
+   `downloader translate-pack --name "<Title>"` to add the ready chapters to
+   `<out>/<Title>.cbz`. Chapters already in the archive are never replaced.
+   A chapter with a lettered page that is not a readable image is not packed;
+   it is listed as "not packed (unreadable pages)" and the command exits 1.
