@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/anhpham/downloader/internal/comments"
 	"github.com/anhpham/downloader/internal/pageformat"
@@ -86,12 +87,20 @@ func buildComments(in []jsonComment, src sourceChapter, warn io.Writer) (chapter
 			Media: loadMedia(c.Media, src, warn),
 		}
 		for _, r := range c.Replies {
-			cm.Replies = append(cm.Replies, comments.Comment{
+			rc := comments.Comment{
 				Name:    comments.DropUndrawable(r.Name),
 				ReplyTo: comments.DropUndrawable(r.To),
 				Body:    comments.DropUndrawable(r.Body),
 				Media:   loadMedia(r.Media, src, warn),
-			})
+			}
+			if showable(rc) {
+				cm.Replies = append(cm.Replies, rc)
+			}
+		}
+		// A comment with nothing to show would only add an empty block, and
+		// a page whose comments are all empty would get a blank comments page.
+		if !showable(cm) && len(cm.Replies) == 0 {
+			continue
 		}
 		if c.Page == 0 {
 			chapter = append(chapter, cm)
@@ -100,6 +109,11 @@ func buildComments(in []jsonComment, src sourceChapter, warn io.Writer) (chapter
 		}
 	}
 	return chapter, pages
+}
+
+// showable reports whether a comment has drawable text or an image of its own.
+func showable(c comments.Comment) bool {
+	return strings.TrimSpace(c.Body) != "" || len(c.Media) > 0
 }
 
 func loadMedia(names []string, src sourceChapter, warn io.Writer) []image.Image {

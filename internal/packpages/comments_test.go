@@ -5,9 +5,11 @@ import (
 	"image"
 	"image/color/palette"
 	"image/gif"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -116,5 +118,37 @@ func TestBuildComments_MediaLoadedAndBadOnesWarned(t *testing.T) {
 		if !strings.Contains(warn.String(), "chap-0001: comment image "+name+" skipped") {
 			t.Errorf("no warning for %s in %q", name, warn.String())
 		}
+	}
+}
+
+// A comment with nothing to show (no drawable text, no image) is left out,
+// and a page whose comments are all left out gets no comments page.
+func TestBuildComments_DropsCommentsWithNothingToShow(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "sticker.png"), pngBytes(t))
+	in := []jsonComment{
+		{Page: 2, Name: "Reader A", Body: "Hay quá"},
+		{Page: 3, Name: "", Body: ""},
+		{Page: 4, Name: "Reader B", Body: "漢字"},
+		{Page: 5, Name: "Reader C", Body: "", Media: []string{"missing.png"}},
+		{Page: 6, Name: "Reader D", Body: "", Media: []string{"sticker.png"}},
+		{Page: 7, Name: "Reader E", Body: "", Replies: []jsonReply{{Name: "Reader F", Body: "ừ"}}},
+		{Page: 8, Name: "Reader G", Body: "Được", Replies: []jsonReply{{Name: "Reader H", Body: "  "}}},
+		{Page: 0, Name: "Reader I", Body: "   "},
+	}
+	chapter, pages := buildComments(in, sourceChapter{Dir: "chap-0001", Path: dir}, io.Discard)
+	if len(chapter) != 0 {
+		t.Errorf("chapter comments = %+v, want none", chapter)
+	}
+	var got []int
+	for p := range pages {
+		got = append(got, p)
+	}
+	sort.Ints(got)
+	if want := []int{2, 6, 7, 8}; !reflect.DeepEqual(got, want) {
+		t.Errorf("pages with comments = %v, want %v", got, want)
+	}
+	if r := pages[8][0].Replies; len(r) != 0 {
+		t.Errorf("blank reply kept: %+v", r)
 	}
 }
