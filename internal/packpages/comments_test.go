@@ -14,7 +14,7 @@ import (
 	"github.com/anhpham/downloader/internal/comments"
 )
 
-func TestLoadComments_OrderPrefixAndReplies(t *testing.T) {
+func TestBuildComments_SplitsChapterAndPages(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "comments.json")
 	writeFile(t, p, []byte(`[
@@ -28,17 +28,22 @@ func TestLoadComments_OrderPrefixAndReplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readComments: %v", err)
 	}
-	got := buildComments(in, sourceChapter{Dir: "chap-0001", Path: dir}, nil)
-	want := []comments.Comment{
+	chapter, pages := buildComments(in, sourceChapter{Dir: "chap-0001", Path: dir}, nil)
+	wantChapter := []comments.Comment{
 		{Name: "Reader A", Body: "Chương hay", Replies: []comments.Comment{
 			{Name: "Reader C", ReplyTo: "Reader A", Body: "Đồng ý ⭐"},
 		}},
-		{Name: "Reader D", Body: "[Trang 1] Mở đầu 😀"},
-		{Name: "Reader B", Body: "[Trang 3] Trang này đẹp"},
-		{Name: "Reader E", Body: "[Trang 3] Cũng thấy vậy"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got  %+v\nwant %+v", got, want)
+	// No "[Trang N]" prefix: a page's comments sit right after the page.
+	wantPages := map[int][]comments.Comment{
+		1: {{Name: "Reader D", Body: "Mở đầu 😀"}},
+		3: {{Name: "Reader B", Body: "Trang này đẹp"}, {Name: "Reader E", Body: "Cũng thấy vậy"}},
+	}
+	if !reflect.DeepEqual(chapter, wantChapter) {
+		t.Errorf("chapter got  %+v\nwant %+v", chapter, wantChapter)
+	}
+	if !reflect.DeepEqual(pages, wantPages) {
+		t.Errorf("pages got  %+v\nwant %+v", pages, wantPages)
 	}
 }
 
@@ -95,13 +100,14 @@ func TestBuildComments_MediaLoadedAndBadOnesWarned(t *testing.T) {
 		Replies: []jsonReply{{Name: "Other", To: "Reader", Body: "ừ", Media: []string{"reaction.gif"}}},
 	}}
 	var warn bytes.Buffer
-	got := buildComments(in, sourceChapter{Dir: "chap-0001", Path: dir}, &warn)
+	_, pages := buildComments(in, sourceChapter{Dir: "chap-0001", Path: dir}, &warn)
+	got := pages[2]
 
 	if len(got) != 1 || len(got[0].Media) != 1 || got[0].Media[0].Bounds().Dx() != 16 {
 		t.Fatalf("comment media = %+v, want the one 16px-wide sticker", got)
 	}
-	if got[0].Body != "[Trang 2] " {
-		t.Errorf("body %q, want the page prefix alone", got[0].Body)
+	if got[0].Body != "" {
+		t.Errorf("body %q, want none", got[0].Body)
 	}
 	if r := got[0].Replies; len(r) != 1 || len(r[0].Media) != 1 || r[0].Media[0].Bounds() != image.Rect(0, 0, 12, 8) {
 		t.Fatalf("reply media = %+v, want the GIF's first frame", r)

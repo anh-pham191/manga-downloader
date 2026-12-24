@@ -359,6 +359,26 @@ func TestInspect_RecognisesAVIFComments(t *testing.T) {
 	}
 }
 
+// A page's comments page (NNN_comments.avif) neither counts as a page
+// nor as the chapter's comments, so sync-comments still backfills it.
+func TestInspect_PageCommentsAreNotChapterComments(t *testing.T) {
+	p := buildCBZ(t, map[string][]byte{
+		"chap-0001/001.avif":          []byte("a"),
+		"chap-0001/001_comments.avif": []byte("c"),
+		"chap-0002/001_comments.avif": []byte("c"),
+	})
+	in, err := Inspect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.Have["chap-0001"] || in.Have["chap-0002"] {
+		t.Errorf("Have = %v, want chap-0001 only", in.Have)
+	}
+	if len(in.HaveComments) != 0 {
+		t.Errorf("HaveComments = %v, want none", in.HaveComments)
+	}
+}
+
 // readEntries returns every entry name in the archive with its body,
 // failing if any name appears twice.
 func readEntries(t *testing.T, p string) map[string]string {
@@ -501,5 +521,33 @@ func TestStageAndRename_OSZipFailureLeavesArchiveUnchanged(t *testing.T) {
 	}
 	if _, err := os.Stat(p + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("tmp file left behind: %v", err)
+	}
+}
+
+// Refreshing the chapter's comments (zzz-comments) leaves a page's
+// comments page alone, on both staging paths.
+func TestStageAndRename_ChapterCommentsLeavePageCommentsAlone(t *testing.T) {
+	for _, osZip := range []bool{false, true} {
+		p := buildCBZ(t, map[string][]byte{
+			"chap-0001/001.avif":          []byte("PAGE"),
+			"chap-0001/001_comments.avif": []byte("PAGE COMMENTS"),
+			"chap-0001/zzz-comments.avif": []byte("OLD"),
+		})
+		scratch := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(scratch, "chap-0001"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(scratch, "chap-0001", "zzz-comments.avif"), []byte("NEW"), 0o644)
+		os.WriteFile(filepath.Join(scratch, "chap-0001", ".ok"), nil, 0o644)
+		if osZip {
+			forceOSZip(t)
+		}
+		if err := StageAndRename(p, scratch); err != nil {
+			t.Fatal(err)
+		}
+		got := readEntries(t, p)
+		if got["chap-0001/001_comments.avif"] != "PAGE COMMENTS" || got["chap-0001/zzz-comments.avif"] != "NEW" || len(got) != 3 {
+			t.Errorf("osZip=%v: entries %v", osZip, got)
+		}
 	}
 }

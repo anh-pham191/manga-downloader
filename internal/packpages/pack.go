@@ -1,7 +1,8 @@
 // Package packpages packs chapter pages collected by hand (saved from a
 // browser, recovered from a web archive) into a library archive, stored
-// the way downloaded chapters are: AVIF pages numbered 001.avif on, and
-// the chapter's reader comments as its zzz-comments page.
+// the way downloaded chapters are: AVIF pages numbered 001.avif on, each
+// page's reader comments right after it (003_comments.avif), and the
+// chapter's own comments as its zzz-comments page.
 package packpages
 
 import (
@@ -166,15 +167,16 @@ type chapterError struct{ err error }
 func (e chapterError) Error() string { return e.err.Error() }
 
 // prepareChapter fills chDir with the chapter's pages as 001.<ext> on,
-// renders its comments page (comment images included), converts
-// everything to AVIF and marks the folder .ok for
+// renders each page's comments page (layout.PageCommentsName, right
+// after the page) and the chapter's (zzz-comments), comment images
+// included, converts everything to AVIF and marks the folder .ok for
 // archive.StageAndRename. A bad comments file or a page that cannot be
 // read, or is not a readable image, is a chapterError.
 func prepareChapter(ctx context.Context, src sourceChapter, chDir string, warn io.Writer) error {
 	if src.CommentsErr != nil {
 		return chapterError{src.CommentsErr}
 	}
-	cs := buildComments(src.Comments, src, warn)
+	chapterComments, pageComments := buildComments(src.Comments, src, warn)
 	if err := os.MkdirAll(chDir, 0o755); err != nil {
 		return err
 	}
@@ -191,7 +193,15 @@ func prepareChapter(ctx context.Context, src sourceChapter, chDir string, warn i
 			return err
 		}
 	}
-	if err := comments.WritePage(chDir, cs); err != nil {
+	for page, cs := range pageComments {
+		if page > len(src.Pages) && warn != nil {
+			fmt.Fprintf(warn, "warning: %s: comments for page %d, but the chapter has %d pages; they follow the last page\n", src.Dir, page, len(src.Pages))
+		}
+		if err := comments.WritePageComments(chDir, page, cs); err != nil {
+			return chapterError{fmt.Errorf("render page %d comments: %w", page, err)}
+		}
+	}
+	if err := comments.WritePage(chDir, chapterComments); err != nil {
 		return chapterError{fmt.Errorf("render comments: %w", err)}
 	}
 	skipped, err := pageformat.ConvertDir(ctx, chDir)
@@ -203,7 +213,7 @@ func prepareChapter(ctx context.Context, src sourceChapter, chDir string, warn i
 	// the encoder rejected keeps its original bytes and is still a page.
 	var unreadable []string
 	for _, s := range skipped {
-		if !s.Kept && !layout.IsCommentsEntry(s.Name) {
+		if !s.Kept && !layout.IsCommentsEntry(s.Name) && !layout.IsPageCommentsEntry(s.Name) {
 			unreadable = append(unreadable, original[s.Name])
 		}
 	}

@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/anhpham/downloader/internal/site"
@@ -109,6 +110,8 @@ func TestIsImageEntry(t *testing.T) {
 		{"webp in fractional chapter", "chap-0227-5/042.webp", true},
 		{"comments PNG is NOT image", "chap-0001/zzz-comments.png", false},
 		{"comments AVIF is NOT image", "chap-0001/zzz-comments.avif", false},
+		{"page comments AVIF is NOT image", "chap-0001/003_comments.avif", false},
+		{"page comments PNG is NOT image", "chap-0001/003_comments.png", false},
 		{"image with longer name", "chap-0001/cover.png", true},
 		{"gif is an image (a GIF page was re-downloaded every run)", "chap-0009/001.gif", true},
 		{"avif is an image", "chap-0001/001.avif", true},
@@ -151,6 +154,40 @@ func TestIsCommentsEntry(t *testing.T) {
 	for _, c := range cases {
 		if got := IsCommentsEntry(c.in); got != c.want {
 			t.Errorf("IsCommentsEntry(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPageCommentsName(t *testing.T) {
+	if got := PageCommentsName(3, "avif"); got != "003_comments.avif" {
+		t.Fatalf("PageCommentsName(3) = %q", got)
+	}
+	// A page's comments sort right after it and before the next page.
+	order := []string{ImageName(3, "avif"), PageCommentsName(3, "avif"), ImageName(4, "avif"), CommentsFilename}
+	if !sort.StringsAreSorted(order) {
+		t.Fatalf("%v is not in byte order", order)
+	}
+}
+
+func TestIsPageCommentsEntry(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"003_comments.avif", true},
+		{"003_comments.png", true},
+		{"1234_comments.avif", true},
+		{"003_comments.jpg", false},
+		{"003.avif", false},
+		{"zzz-comments.avif", false},
+		{"chap-0001/003_comments.avif", false}, // takes a base name, not a path
+	}
+	for _, c := range cases {
+		if got := IsPageCommentsEntry(c.in); got != c.want {
+			t.Errorf("IsPageCommentsEntry(%q) = %v, want %v", c.in, got, c.want)
+		}
+		if c.want && IsCommentsEntry(c.in) {
+			t.Errorf("IsCommentsEntry(%q) = true; a page's comments are not the chapter's", c.in)
 		}
 	}
 }

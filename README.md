@@ -279,9 +279,13 @@ it names:
 ]
 ```
 
-The comments become the chapter's `zzz-comments` page, rendered like
-downloaded comments: chapter comments (`page` 0) first, then page
-comments by page, each opening with `[Trang N]`. `media` names image
+Each page's comments (`page` N) become a comments page of their own,
+headed "Bình Luận trang N", stored right after that page as
+`chap-NNNN/00N_comments.avif`, so a reader shows page 3, its comments,
+then page 4. The chapter's own comments (`page` 0) become its
+`zzz-comments` page at the end. A page or chapter with no comments gets
+no comments page. Comments for a page past the last one follow the last
+page, with a warning. `media` names image
 files in the chapter folder (`.jpg`, `.png`, `.gif`, `.webp`) attached
 to a comment or reply; each is drawn as a still (a GIF's first frame)
 below its text, scaled down to at most 220 px tall and the text
@@ -297,6 +301,10 @@ image, or a `comments.json` that does not parse, is listed as failed and
 not packed, and the exit code is 1. Folder names follow the archive's
 existing width. When nothing is packed, the archive is not touched (or
 created). The output lists each group:
+
+A chapter with comments on pages 1 and 3 and on the chapter is stored
+as `001.avif`, `001_comments.avif`, `002.avif`, `003.avif`,
+`003_comments.avif`, `zzz-comments.avif`.
 
     packed 2: [chap-0045 chap-0046-5]
     already in the archive, skipped 1: [chap-0044]

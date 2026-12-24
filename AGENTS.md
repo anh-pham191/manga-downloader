@@ -177,6 +177,9 @@ rendered as `zzz-comments.png` (`layout.LegacyCommentsFilename`) and
 converted with the pages to `zzz-comments.avif`
 (`layout.CommentsFilename`). `layout.IsCommentsEntry` accepts both
 names, because an archive restored from before AVIF still holds the PNG.
+`pack-pages` also writes per-page comments pages (`003_comments.avif`);
+those are neither pages nor the chapter's comments (see
+[`internal/packpages/AGENTS.md`](./internal/packpages/AGENTS.md)).
 
 - **Replies are scraped one level deep.** A top-level comment with a
   "N phản hồi" expander gets `Comment.Replies` from the same endpoint

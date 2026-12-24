@@ -33,3 +33,26 @@ func TestWritePage_NoCommentsWritesNothing(t *testing.T) {
 		t.Fatalf("dir holds %d files, want none", len(ents))
 	}
 }
+
+func TestWritePageComments_NamedAfterThePage(t *testing.T) {
+	dir := t.TempDir()
+	if err := WritePageComments(dir, 3, []Comment{{Name: "Reader", Body: "Hay quá"}}); err != nil {
+		t.Fatalf("WritePageComments: %v", err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 || ents[0].Name() != layout.PageCommentsName(3, "png") {
+		t.Fatalf("dir holds %v, want only %s", ents, layout.PageCommentsName(3, "png"))
+	}
+	if err := WritePageComments(dir, 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Fatalf("no comments still wrote a page: %v", ents)
+	}
+}
+
+func TestPageCommentsTitle(t *testing.T) {
+	if got := PageCommentsTitle(3, 2); got != "Bình Luận trang 3 (2)" {
+		t.Fatalf("PageCommentsTitle = %q", got)
+	}
+}

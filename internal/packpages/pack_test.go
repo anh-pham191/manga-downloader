@@ -135,7 +135,7 @@ func TestRun_CreatesArchiveWithPagesAndComments(t *testing.T) {
 	got := archiveEntries(t, filepath.Join(root, "Sample Manga.cbz"))
 	want := []string{
 		"chap-0001/001.avif", "chap-0001/002.avif", "chap-0001/003.avif",
-		"chap-0002-5/001.avif", "chap-0002-5/zzz-comments.avif",
+		"chap-0002-5/001.avif", "chap-0002-5/001_comments.avif",
 	}
 	if !reflect.DeepEqual(names(got), want) {
 		t.Fatalf("archive holds %v, want %v", names(got), want)
@@ -287,5 +287,66 @@ func TestRun_CommentMediaIsDrawnNotPacked(t *testing.T) {
 	}
 	if !bytes.Contains(warn.Bytes(), []byte("gone.jpg skipped")) {
 		t.Errorf("no warning for the missing image: %q", warn.String())
+	}
+}
+
+// archiveOrder lists the archive's entries in stored order.
+func archiveOrder(t *testing.T, p string) []string {
+	t.Helper()
+	zr, err := zip.OpenReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	var out []string
+	for _, f := range zr.File {
+		out = append(out, f.Name)
+	}
+	return out
+}
+
+func TestRun_EachPageCommentsFollowThePage(t *testing.T) {
+	requireEncoder(t)
+	pages, root := t.TempDir(), t.TempDir()
+	for _, n := range []string{"1.png", "2.png", "3.png"} {
+		writeFile(t, filepath.Join(pages, "chap-0001", n), pngBytes(t))
+	}
+	writeFile(t, filepath.Join(pages, "chap-0001/comments.json"), []byte(`[
+	  {"page": 3, "name": "Reader", "body": "Trang ba"},
+	  {"page": 0, "name": "Reader", "body": "Cả chương"},
+	  {"page": 1, "name": "Reader", "body": "Trang một"}
+	]`))
+	writeFile(t, filepath.Join(pages, "chap-0002/1.png"), pngBytes(t)) // no comments
+	writeFile(t, filepath.Join(pages, "chap-0003/1.png"), pngBytes(t))
+	writeFile(t, filepath.Join(pages, "chap-0003/comments.json"), []byte(`[{"page": 1, "name": "Reader", "body": "Chỉ trang"}]`))
+
+	run(t, Opts{Name: "Sample Manga", PagesDir: pages, Root: root})
+
+	want := []string{
+		"chap-0001/001.avif", "chap-0001/001_comments.avif", "chap-0001/002.avif",
+		"chap-0001/003.avif", "chap-0001/003_comments.avif", "chap-0001/zzz-comments.avif",
+		"chap-0002/001.avif",
+		"chap-0003/001.avif", "chap-0003/001_comments.avif",
+	}
+	if got := archiveOrder(t, filepath.Join(root, "Sample Manga.cbz")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("archive order\n got  %v\n want %v", got, want)
+	}
+}
+
+func TestRun_CommentsPastTheLastPageWarn(t *testing.T) {
+	requireEncoder(t)
+	pages, root := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(pages, "chap-0001/1.png"), pngBytes(t))
+	writeFile(t, filepath.Join(pages, "chap-0001/comments.json"), []byte(`[{"page": 4, "name": "Reader", "body": "x"}]`))
+	var warn bytes.Buffer
+
+	res := run(t, Opts{Name: "Sample Manga", PagesDir: pages, Root: root, Warn: &warn})
+
+	if len(res.Packed) != 1 || !bytes.Contains(warn.Bytes(), []byte("comments for page 4")) {
+		t.Fatalf("packed %v, warnings %q", res.Packed, warn.String())
+	}
+	want := []string{"chap-0001/001.avif", "chap-0001/004_comments.avif"}
+	if got := archiveOrder(t, filepath.Join(root, "Sample Manga.cbz")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("archive order %v, want %v", got, want)
 	}
 }

@@ -7,6 +7,14 @@ page images plus an optional `comments.json`) packed into
 
 ## Invariants
 
+- **Where comments go:** page N's comments are their own page,
+  `layout.PageCommentsName(N)` (`00N_comments.avif`), which sorts right
+  after `00N.avif`; the chapter's (page 0) are `zzz-comments.avif`.
+  `layout.IsPageCommentsEntry` names are neither pages
+  (`IsImageEntry`) nor the chapter's comments (`IsCommentsEntry`), so
+  sync-comments still treats a chapter without `zzz-comments` as
+  missing comments.
+
 - **A chapter already in the archive is never replaced**, not even its
   comments page: it is listed as skipped and staged from nothing.
 - **A chapter is packed whole or not at all.** A page that cannot be

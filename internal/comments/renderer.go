@@ -67,10 +67,16 @@ var (
 	barColor  = color.RGBA{0xcc, 0xcc, 0xcc, 0xff}
 )
 
-// Render writes a PNG comment page to w. Callers should not invoke
-// Render on an empty []Comment — the function returns an error in
-// that case so a chapter with no comments produces no file.
+// Render writes a PNG comment page to w under the chapter heading
+// "Bình Luận (N)". Callers should not invoke Render on an empty
+// []Comment — the function returns an error in that case so a chapter
+// with no comments produces no file.
 func Render(cs []Comment, w io.Writer) error {
+	return RenderTitled(fmt.Sprintf("Bình Luận (%d)", len(cs)), cs, w)
+}
+
+// RenderTitled is Render with the page's heading given.
+func RenderTitled(title string, cs []Comment, w io.Writer) error {
 	if len(cs) == 0 {
 		return errors.New("Render: no comments to render")
 	}
@@ -106,7 +112,7 @@ func Render(cs []Comment, w io.Writer) error {
 	draw.Draw(img, img.Bounds(), &image.Uniform{bgColor}, image.Point{}, draw.Src)
 
 	// 3. Header and blocks.
-	drawHeader(img, len(cs), bold)
+	drawHeader(img, title, bold)
 	y := headerHeight
 	for _, b := range blocks {
 		drawComment(img, b, y, regular, bold)
@@ -338,8 +344,7 @@ func wrapParagraph(text string, emotes []image.Image, gtFace *gtfont.Face, size 
 	return lines
 }
 
-func drawHeader(img *image.RGBA, n int, bold *opentype.Font) {
-	title := fmt.Sprintf("Bình Luận (%d)", n)
+func drawHeader(img *image.RGBA, title string, bold *opentype.Font) {
 	drawTextLine(img, title, sideMargin, headerHeight/2+10, bold, nameSize, textColor, nil)
 	drawHLine(img, headerHeight-1, sepColor)
 }

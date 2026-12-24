@@ -90,6 +90,26 @@ func IsCommentsEntry(base string) bool {
 	return base == CommentsFilename || base == LegacyCommentsFilename
 }
 
+// PageCommentsName returns the file name of the comments page for the
+// N-th image of a chapter (pack-pages writes one per page that has
+// comments): 003_comments.avif. It sorts right after ImageName(N) and
+// before ImageName(N+1), because '.' < '_' < any digit, so a reader
+// shows a page's comments straight after the page. (From page 100 on,
+// a chapter of 1000 pages or more would sort 100_comments after 1000.)
+func PageCommentsName(index int, ext string) string {
+	return fmt.Sprintf("%03d_comments.%s", index, ext)
+}
+
+var pageCommentsPattern = regexp.MustCompile(`^\d{3,}_comments\.(png|avif)$`)
+
+// IsPageCommentsEntry reports whether base, a file name without any
+// directory, is a page's comments page (PageCommentsName), PNG before
+// conversion or AVIF after. It is neither a page nor the chapter's
+// comments page (IsCommentsEntry).
+func IsPageCommentsEntry(base string) bool {
+	return pageCommentsPattern.MatchString(base)
+}
+
 // ImageName returns the filename for the N-th image in a chapter
 // (1-indexed), zero-padded to a minimum of 3 digits. Anything past
 // 999 still renders correctly but loses the leading zero.
@@ -102,13 +122,14 @@ var imageEntryPattern = regexp.MustCompile(`(?i)^chap-\d+(-\d+)?/[^/]+\.(jpg|jpe
 
 // IsImageEntry reports whether a zip-entry name matches the
 // downloader's image-name convention inside a chapter folder. A
-// comments page (see IsCommentsEntry) is not counted as an image
-// entry.
+// comments page, the chapter's (IsCommentsEntry) or a page's
+// (IsPageCommentsEntry), is not counted as an image entry.
 func IsImageEntry(zipEntryName string) bool {
 	if !imageEntryPattern.MatchString(zipEntryName) {
 		return false
 	}
-	return !IsCommentsEntry(path.Base(zipEntryName))
+	base := path.Base(zipEntryName)
+	return !IsCommentsEntry(base) && !IsPageCommentsEntry(base)
 }
 
 // InferredWidth returns the zero-padding width observed across a
