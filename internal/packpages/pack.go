@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,6 +32,9 @@ type Opts struct {
 	PagesDir string // one chap-NNNN[-N] folder per chapter
 	Root     string // library folder
 	From, To int    // chapter range; 0 is no bound
+	// Warn receives warnings that do not fail a chapter, such as a
+	// comment image that cannot be read. nil discards them.
+	Warn io.Writer
 }
 
 // Failure is a chapter that was not packed, and why.
@@ -131,7 +135,7 @@ func Run(ctx context.Context, opts Opts) (Result, error) {
 
 	for _, p := range todo {
 		chDir := filepath.Join(scratch, p.folder)
-		err := prepareChapter(ctx, p.src, chDir)
+		err := prepareChapter(ctx, p.src, chDir, opts.Warn)
 		var bad chapterError
 		switch {
 		case errors.As(err, &bad):
@@ -162,14 +166,15 @@ type chapterError struct{ err error }
 func (e chapterError) Error() string { return e.err.Error() }
 
 // prepareChapter fills chDir with the chapter's pages as 001.<ext> on,
-// renders its comments page, converts everything to AVIF and marks the
-// folder .ok for archive.StageAndRename. A bad comments file or a page
-// that cannot be read, or is not a readable image, is a chapterError.
-func prepareChapter(ctx context.Context, src sourceChapter, chDir string) error {
-	cs, err := loadComments(filepath.Join(src.Path, commentsFile))
-	if err != nil {
-		return chapterError{err}
+// renders its comments page (comment images included), converts
+// everything to AVIF and marks the folder .ok for
+// archive.StageAndRename. A bad comments file or a page that cannot be
+// read, or is not a readable image, is a chapterError.
+func prepareChapter(ctx context.Context, src sourceChapter, chDir string, warn io.Writer) error {
+	if src.CommentsErr != nil {
+		return chapterError{src.CommentsErr}
 	}
+	cs := buildComments(src.Comments, src, warn)
 	if err := os.MkdirAll(chDir, 0o755); err != nil {
 		return err
 	}

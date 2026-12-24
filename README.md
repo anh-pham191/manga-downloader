@@ -266,21 +266,30 @@ archive the same way a downloaded chapter is stored:
 page images inside (`.jpg`, `.jpeg`, `.png`, `.webp`) are read in file
 name order, with numbers compared by value (`2.jpg` before `10.jpg`),
 converted to AVIF and stored as `chap-NNNN/001.avif` on. Other files
-are ignored, except an optional `comments.json`:
+are ignored, except an optional `comments.json` and the comment images
+it names:
 
 ```json
 [
   {"page": 0, "name": "Reader", "body": "Comment on the whole chapter",
-   "replies": [{"name": "Other reader", "to": "Reader", "body": "A reply"}]},
+   "media": ["sticker.png"],
+   "replies": [{"name": "Other reader", "to": "Reader", "body": "A reply",
+                "media": ["photo.jpg"]}]},
   {"page": 3, "name": "Reader", "body": "Comment on page 3"}
 ]
 ```
 
 The comments become the chapter's `zzz-comments` page, rendered like
 downloaded comments: chapter comments (`page` 0) first, then page
-comments by page, each opening with `[Trang N]`. Characters the
-page's fonts cannot draw, such as colour emoji with no Twemoji image
-or symbols like ❤ and ⭐, are dropped rather than drawn as boxes.
+comments by page, each opening with `[Trang N]`. `media` names image
+files in the chapter folder (`.jpg`, `.png`, `.gif`, `.webp`) attached
+to a comment or reply; each is drawn as a still (a GIF's first frame)
+below its text, scaled down to at most 220 px tall and the text
+column's width, never enlarged. A file named as media is never packed
+as a page. A media file that is missing or not a readable image is
+left out with a warning; it does not fail the chapter. Emoji and
+symbols such as ❤ and ⭐ are drawn from Twemoji; characters neither
+the fonts nor Twemoji can draw are dropped rather than drawn as boxes.
 
 A chapter already in the archive is never replaced: it is listed as
 skipped and left as it is. A chapter with a page that is not a readable

@@ -26,6 +26,7 @@ func TestScan_ChaptersAndPagesInOrder(t *testing.T) {
 	}
 	for i := range got {
 		got[i].Path = ""
+		got[i].Comments, got[i].CommentsErr = nil, nil
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
@@ -48,5 +49,22 @@ func TestInRange(t *testing.T) {
 		if got := inRange(tc.number, tc.from, tc.to); got != tc.want {
 			t.Errorf("inRange(%q, %d, %d) = %v, want %v", tc.number, tc.from, tc.to, got, tc.want)
 		}
+	}
+}
+
+func TestScan_MediaFilesAreNotPages(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "chap-0001/001.png"), []byte("x"))
+	writeFile(t, filepath.Join(dir, "chap-0001/002.png"), []byte("x")) // named like a page
+	writeFile(t, filepath.Join(dir, "chap-0001/003.png"), []byte("x"))
+	writeFile(t, filepath.Join(dir, "chap-0001/comments.json"), []byte(
+		`[{"page": 1, "name": "a", "body": "b", "media": ["002.png"],
+		   "replies": [{"name": "c", "body": "d", "media": ["./003.png"]}]}]`))
+	got, err := scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Pages, []string{"001.png"}) {
+		t.Fatalf("pages %+v, want only 001.png", got)
 	}
 }

@@ -33,7 +33,7 @@ func runPackPages(args []string, stdout, stderr io.Writer) int {
 	}
 
 	res, err := packpages.Run(context.Background(), packpages.Opts{
-		Name: *name, PagesDir: *pages, Root: *out, From: *from, To: *to,
+		Name: *name, PagesDir: *pages, Root: *out, From: *from, To: *to, Warn: stderr,
 	})
 	fmt.Fprintf(stdout, "packed %d: %v\n", len(res.Packed), res.Packed)
 	if len(res.Skipped) > 0 {

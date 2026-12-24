@@ -16,9 +16,15 @@ page images plus an optional `comments.json`) packed into
 - **Nothing packed, nothing written**: the archive is not opened for
   writing, and not created.
 - Comment text goes through `comments.DropUndrawable`, so nothing the
-  fonts lack is drawn as a box.
+  fonts or Twemoji lack is drawn as a box.
+- **A file `comments.json` names as `media` is never a page**, even one
+  named like a page. A missing or unreadable media file is a warning
+  (`Opts.Warn`), never a failed chapter.
 
 ## Traps
+
+- Media make the comments page taller; past `pageformat`'s `maxSide`
+  (16384 px) it is kept as PNG rather than AVIF, so it costs more space.
 
 - Takes the sync commands' lock (`<name>.cbz.lock`) but never their
   scratch folder: `StageAndRename` stages every `.ok` folder it finds,

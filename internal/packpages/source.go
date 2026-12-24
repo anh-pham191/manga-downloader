@@ -25,10 +25,16 @@ type sourceChapter struct {
 	Path   string   // absolute or caller-relative path to the folder
 	Number string   // published number, e.g. "46.5"
 	Pages  []string // page file names in reading order
+
+	// Comments is the folder's comments.json, parsed; CommentsErr is
+	// why it could not be, which fails the chapter.
+	Comments    []jsonComment
+	CommentsErr error
 }
 
 // scan lists the chapter folders of dir in chapter order. Folders not
-// named chap-NNNN or chap-NNNN-N, and loose files, are ignored.
+// named chap-NNNN or chap-NNNN-N, and loose files, are ignored. A file
+// that comments.json names as a comment's media is not a page.
 func scan(dir string) ([]sourceChapter, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -46,11 +52,12 @@ func scan(dir string) ([]sourceChapter, error) {
 			number += "." + m[2]
 		}
 		p := filepath.Join(dir, e.Name())
-		pages, err := pageFiles(p)
+		cs, cerr := readComments(filepath.Join(p, commentsFile))
+		pages, err := pageFiles(p, mediaNames(cs))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, sourceChapter{Dir: e.Name(), Path: p, Number: number, Pages: pages})
+		out = append(out, sourceChapter{Dir: e.Name(), Path: p, Number: number, Pages: pages, Comments: cs, CommentsErr: cerr})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return chapterValue(out[i].Number) < chapterValue(out[j].Number)
@@ -60,8 +67,9 @@ func scan(dir string) ([]sourceChapter, error) {
 
 // pageFiles lists the pages of a chapter folder in reading order: by
 // file name, comparing runs of digits as numbers, so 2.jpg comes before
-// 10.jpg whether or not the names are zero-padded.
-func pageFiles(dir string) ([]string, error) {
+// 10.jpg whether or not the names are zero-padded. Names in media are
+// comment images, not pages.
+func pageFiles(dir string, media map[string]bool) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -69,7 +77,7 @@ func pageFiles(dir string) ([]string, error) {
 	var out []string
 	for _, e := range ents {
 		name := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !pageExts[strings.ToLower(filepath.Ext(name))] {
+		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !pageExts[strings.ToLower(filepath.Ext(name))] || media[name] {
 			continue
 		}
 		out = append(out, name)

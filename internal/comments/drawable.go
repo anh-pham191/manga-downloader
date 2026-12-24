@@ -17,11 +17,11 @@ var (
 )
 
 // DropUndrawable returns s, NFC-composed, keeping only what Render can
-// draw: characters both embedded fonts hold a glyph for, emoji from
-// U+1F000 up that the Twemoji bundle has, and line breaks. Anything else
-// would be drawn as a box, so it is removed; that includes symbols such
-// as U+2764 (heart) and U+2B50 (star), which Render draws with the font,
-// not Twemoji. Tabs become spaces; other control characters are removed. Emote placeholders are removed too,
+// draw: characters both embedded fonts hold a glyph for, emoji the
+// Twemoji bundle has (looksLikeEmoji: from U+1F000 up, and symbols such
+// as U+2764 heart and U+2B50 star that the fonts lack), and line breaks.
+// Anything else would be drawn as a box, so it is removed. Tabs become
+// spaces; other control characters are removed. Emote placeholders are removed too,
 // so it suits text that carries no Comment.Emotes.
 func DropUndrawable(s string) string {
 	faces := loadGlyphFaces()
@@ -48,6 +48,9 @@ func DropUndrawable(s string) string {
 	}
 	return b.String()
 }
+
+// fontHas reports whether both embedded fonts can draw r.
+func fontHas(r rune) bool { return hasGlyph(loadGlyphFaces(), r) }
 
 func hasGlyph(faces []*gtfont.Face, r rune) bool {
 	for _, f := range faces {

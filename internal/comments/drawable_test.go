@@ -12,7 +12,8 @@ func TestDropUndrawable(t *testing.T) {
 		{"vietnamese text is kept", "Tiếng Việt: ế ề ệ “hay” …", "Tiếng Việt: ế ề ệ “hay” …"},
 		{"twemoji emoji is kept", "Hay quá 😀", "Hay quá 😀"},
 		{"skin-tone emoji is kept whole", "👍🏽 ok", "👍🏽 ok"},
-		{"emoji the font lacks below U+1F000 is dropped", "Hay\u2764\ufe0f quá\u2728", "Hay quá"},
+		{"symbols the font lacks come from Twemoji and are kept", "Hay\u2764\ufe0f quá\u2728\u263a", "Hay\u2764\ufe0f quá\u2728\u263a"},
+		{"a character neither can draw is dropped", "a\u6f22b", "ab"},
 		{"emoji missing from the bundle is dropped", "a\U0001FAEAb", "ab"},
 		{"emote placeholder is dropped", "a" + string(emoteRune(0)) + "b", "ab"},
 		{"newlines are kept, tabs become spaces, CR is dropped", "một\r\nhai\tba", "một\nhai ba"},
@@ -39,7 +40,7 @@ func TestDropUndrawable_RendersWithoutBoxes(t *testing.T) {
 		return buf.Bytes()
 	}
 	plain := render("Hay quá")
-	raw := "Hay quá\u2b50"
+	raw := "Hay quá\U0001FAEA"
 	if bytes.Equal(render(raw), plain) {
 		t.Fatal("raw text rendered the same as plain text; the test no longer shows the box it guards against")
 	}

@@ -266,3 +266,26 @@ func TestRun_TwoFoldersForOneChapterFailTheSecond(t *testing.T) {
 		t.Errorf("failed %v, want %v", failedFolders(res), want)
 	}
 }
+
+func TestRun_CommentMediaIsDrawnNotPacked(t *testing.T) {
+	requireEncoder(t)
+	pages, root := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(pages, "chap-0001/001.png"), pngBytes(t))
+	writeFile(t, filepath.Join(pages, "chap-0001/002.png"), pngBytes(t)) // comment image named like a page
+	writeFile(t, filepath.Join(pages, "chap-0001/comments.json"),
+		[]byte(`[{"page": 0, "name": "Reader", "body": "", "media": ["002.png", "gone.jpg"]}]`))
+	var warn bytes.Buffer
+
+	res := run(t, Opts{Name: "Sample Manga", PagesDir: pages, Root: root, Warn: &warn})
+
+	if !reflect.DeepEqual(res.Packed, []string{"chap-0001"}) || len(res.Failed) != 0 {
+		t.Fatalf("packed %v failed %v; want chap-0001 packed", res.Packed, res.Failed)
+	}
+	got := archiveEntries(t, filepath.Join(root, "Sample Manga.cbz"))
+	if want := []string{"chap-0001/001.avif", "chap-0001/zzz-comments.avif"}; !reflect.DeepEqual(names(got), want) {
+		t.Fatalf("archive holds %v, want %v", names(got), want)
+	}
+	if !bytes.Contains(warn.Bytes(), []byte("gone.jpg skipped")) {
+		t.Errorf("no warning for the missing image: %q", warn.String())
+	}
+}

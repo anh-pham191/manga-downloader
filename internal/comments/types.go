@@ -16,6 +16,11 @@ type Comment struct {
 	// renderer leaves its slot empty.
 	Emotes []image.Image
 
+	// Media holds still images attached to the comment (a photo,
+	// sticker or GIF frame), drawn below its text. A nil entry is
+	// skipped. Scraped comments carry none.
+	Media []image.Image
+
 	// ReplyTo is the name a reply answers (the site's "@name"); empty
 	// on top-level comments.
 	ReplyTo string
