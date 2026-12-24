@@ -220,6 +220,7 @@ The downloader remembers where each archive came from in
     downloader discover              # for archives with no entry: search the site and print candidate URLs
     downloader finish "Name"         # completed series: update-all skips it (no network request)
     downloader unfinish "Name"       # series resumed: poll it again
+    downloader pack-pages --name "Name" --pages DIR   # pack chapters collected by hand (see below)
 
 `update-all` works one site at a time: entries of one kind on one host
 form a group (a host with and without `www.` is one group). Before downloading, each group on a Cloudflare site gets
@@ -251,6 +252,46 @@ site refusing, never token expiry: a refused image becomes a
 placeholder page, a refused chapter page fails that chapter, a refused
 chapter list fails only that entry, and the message says the site
 refused rather than asking for a new cookie.
+
+## Packing pages collected by hand
+
+When a chapter can only be found by hand — saved from a browser, or
+recovered from a web archive — `pack-pages` stores it in the library
+archive the same way a downloaded chapter is stored:
+
+    downloader pack-pages --name "Sample Manga" --pages ~/Downloads/sample [--out ROOT] [--from N] [--to M]
+
+`--pages` holds one folder per chapter, named `chap-NNNN` or
+`chap-NNNN-N` for a half chapter (`chap-0046-5` is chapter 46.5). The
+page images inside (`.jpg`, `.jpeg`, `.png`, `.webp`) are read in file
+name order, with numbers compared by value (`2.jpg` before `10.jpg`),
+converted to AVIF and stored as `chap-NNNN/001.avif` on. Other files
+are ignored, except an optional `comments.json`:
+
+```json
+[
+  {"page": 0, "name": "Reader", "body": "Comment on the whole chapter",
+   "replies": [{"name": "Other reader", "to": "Reader", "body": "A reply"}]},
+  {"page": 3, "name": "Reader", "body": "Comment on page 3"}
+]
+```
+
+The comments become the chapter's `zzz-comments` page, rendered like
+downloaded comments: chapter comments (`page` 0) first, then page
+comments by page, each opening with `[Trang N]`. Characters the
+page's fonts cannot draw, such as colour emoji with no Twemoji image
+or symbols like ❤ and ⭐, are dropped rather than drawn as boxes.
+
+A chapter already in the archive is never replaced: it is listed as
+skipped and left as it is. A chapter with a page that is not a readable
+image, or a `comments.json` that does not parse, is listed as failed and
+not packed, and the exit code is 1. Folder names follow the archive's
+existing width. When nothing is packed, the archive is not touched (or
+created). The output lists each group:
+
+    packed 2: [chap-0045 chap-0046-5]
+    already in the archive, skipped 1: [chap-0044]
+    failed 1: [chap-0047]
 
 ## Missing images
 
@@ -380,6 +421,7 @@ downloader/
     ├── pdfpages/                   # PDF → page images (poppler)
     ├── pageformat/                 # pages → AVIF
     ├── pipeline/                   # plan, fetch, convert, stage; update-all
+    ├── packpages/                  # pack-pages: hand-collected chapters → archive
     └── downloader/                 # one chapter: images or PDFs → files
 ```
 

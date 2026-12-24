@@ -26,6 +26,7 @@ Read the folder's instructions file before editing there.
 | [`internal/site/comicservice/`](./internal/site/comicservice/AGENTS.md) | Adapter for "ComicService.asmx" platform sites: JSON chapter list, chapter numbers from `chapter_num`, page images and their CDN Referer. |
 | [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
 | [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
+| [`internal/packpages/`](./internal/packpages/AGENTS.md) | `pack-pages`: hand-collected chapter folders and their `comments.json` packed into the archive; never replaces a chapter. |
 
 ## What's already settled (don't relitigate)
 
