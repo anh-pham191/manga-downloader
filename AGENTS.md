@@ -268,6 +268,9 @@ those are neither pages nor the chapter's comments (see
   placeholders ("the source site", "<manga-url>", etc.) in README,
   AGENTS, PLAN, code comments, and commit messages. If you need to
   test, use `example.com` and "Sample Manga" in fixtures.
+- **Finding a title the registry doesn't have:** read
+  `SOURCES.local.md` in the repo root if it exists. It is gitignored
+  because it names real sites; keep those names out of tracked files.
 
 ## Post-download packaging
 
