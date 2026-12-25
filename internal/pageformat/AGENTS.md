@@ -2,7 +2,8 @@
 
 Owns "a chapter folder's pages end up as AVIF". `ConvertDir` replaces
 every page with `<stem>.avif`; `CheckEncoder` lets a caller fail fast
-when `avifenc` is missing. It imports nothing from `pipeline`,
+when `avifenc` is missing. `DecodeStill` decodes a still from bytes
+with the same decoders (packpages uses it for comment images). It imports nothing from `pipeline`,
 `archive` or `downloader`.
 
 ## Invariants

@@ -51,6 +51,12 @@ const (
 	replyBarWidth = 3
 	replyLevelGap = 200
 	topLevelGap   = 220
+
+	// Images attached to a comment sit below its text, each at most
+	// mediaMaxHeight tall and never wider than the text column, so a
+	// full-size photo does not swell the page (and its file).
+	mediaMaxHeight = 220
+	mediaGap       = 8
 )
 
 var (
@@ -61,10 +67,16 @@ var (
 	barColor  = color.RGBA{0xcc, 0xcc, 0xcc, 0xff}
 )
 
-// Render writes a PNG comment page to w. Callers should not invoke
-// Render on an empty []Comment — the function returns an error in
-// that case so a chapter with no comments produces no file.
+// Render writes a PNG comment page to w under the chapter heading
+// "Bình Luận (N)". Callers should not invoke Render on an empty
+// []Comment — the function returns an error in that case so a chapter
+// with no comments produces no file.
 func Render(cs []Comment, w io.Writer) error {
+	return RenderTitled(fmt.Sprintf("Bình Luận (%d)", len(cs)), cs, w)
+}
+
+// RenderTitled is Render with the page's heading given.
+func RenderTitled(title string, cs []Comment, w io.Writer) error {
 	if len(cs) == 0 {
 		return errors.New("Render: no comments to render")
 	}
@@ -100,7 +112,7 @@ func Render(cs []Comment, w io.Writer) error {
 	draw.Draw(img, img.Bounds(), &image.Uniform{bgColor}, image.Point{}, draw.Src)
 
 	// 3. Header and blocks.
-	drawHeader(img, len(cs), bold)
+	drawHeader(img, title, bold)
 	y := headerHeight
 	for _, b := range blocks {
 		drawComment(img, b, y, regular, bold)
@@ -111,10 +123,11 @@ func Render(cs []Comment, w io.Writer) error {
 
 type commentBlock struct {
 	comment     Comment
-	bodyLines   []string // already wrapped to the entry's width
-	lineHeights []int    // per body line; taller when the line holds an emote
-	ownHeight   int      // this entry alone, without replies or separator
-	height      int      // whole block: entry + replies + separator
+	bodyLines   []string      // already wrapped to the entry's width
+	lineHeights []int         // per body line; taller when the line holds an emote
+	mediaSizes  []image.Point // drawn size of each Comment.Media entry; zero for nil
+	ownHeight   int           // this entry alone, without replies or separator
+	height      int           // whole block: entry + replies + separator
 	replies     []commentBlock
 }
 
@@ -167,15 +180,45 @@ func layoutEntry(c Comment, st entryStyle, gtRegular *gtfont.Face) commentBlock 
 		}
 		bodyHeight += heights[i]
 	}
-	if len(lines) == 0 {
+	sizes := make([]image.Point, len(c.Media))
+	mediaHeight := 0
+	for i, m := range c.Media {
+		if m == nil {
+			continue
+		}
+		sizes[i] = fitMedia(m.Bounds(), contentWidth-st.indent)
+		if sizes[i].Y > 0 {
+			mediaHeight += mediaGap + sizes[i].Y
+		}
+	}
+	if len(lines) == 0 && mediaHeight == 0 {
 		bodyHeight = textLineHeight
 	}
 	return commentBlock{
 		comment:     c,
 		bodyLines:   lines,
 		lineHeights: heights,
-		ownHeight:   st.padTop + nameRowHeight + bodyHeight + st.padBot,
+		mediaSizes:  sizes,
+		ownHeight:   st.padTop + nameRowHeight + bodyHeight + mediaHeight + st.padBot,
 	}
+}
+
+// fitMedia scales an image of bounds b to fit maxWidth by
+// mediaMaxHeight, keeping its aspect ratio and never enlarging it.
+func fitMedia(b image.Rectangle, maxWidth int) image.Point {
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return image.Point{}
+	}
+	scale := 1.0
+	if s := float64(maxWidth) / float64(w); s < scale {
+		scale = s
+	}
+	if s := float64(mediaMaxHeight) / float64(h); s < scale {
+		scale = s
+	}
+	sw, sh := int(float64(w)*scale+0.5), int(float64(h)*scale+0.5)
+	return image.Pt(max(sw, 1), max(sh, 1))
 }
 
 // shapeString shapes one short string and returns the total advance
@@ -301,8 +344,7 @@ func wrapParagraph(text string, emotes []image.Image, gtFace *gtfont.Face, size 
 	return lines
 }
 
-func drawHeader(img *image.RGBA, n int, bold *opentype.Font) {
-	title := fmt.Sprintf("Bình Luận (%d)", n)
+func drawHeader(img *image.RGBA, title string, bold *opentype.Font) {
 	drawTextLine(img, title, sideMargin, headerHeight/2+10, bold, nameSize, textColor, nil)
 	drawHLine(img, headerHeight-1, sepColor)
 }
@@ -344,6 +386,16 @@ func drawEntry(img *image.RGBA, b commentBlock, y int, st entryStyle, regular, b
 		drawTextLine(img, line, x, baseline, regular, bodySize, textColor, b.comment.Emotes)
 		cy += lh
 	}
+	for i, m := range b.comment.Media {
+		sz := b.mediaSizes[i]
+		if m == nil || sz.Y == 0 {
+			continue
+		}
+		cy += mediaGap
+		rect := image.Rect(x, cy, x+sz.X, cy+sz.Y)
+		xdraw.CatmullRom.Scale(img, rect, m, m.Bounds(), draw.Over, nil)
+		cy += sz.Y
+	}
 }
 
 func fillRect(img *image.RGBA, r image.Rectangle, col color.Color) {
@@ -376,15 +428,21 @@ func decodeTwemoji(seq string) (image.Image, bool) {
 	return img, true
 }
 
-// looksLikeEmoji is intentionally conservative: it only triggers on
-// grapheme clusters whose leading rune is in the supplementary
-// plane emoji range. ASCII and Latin (including Vietnamese composed
-// forms) are left to the text path. ♥ (U+2665) is below the
-// threshold and renders as text — that's intentional for the
-// like-count display.
+// looksLikeEmoji reports whether a grapheme cluster is drawn from
+// Twemoji: any cluster whose leading rune is in the supplementary
+// plane emoji range, and a symbol below it that the fonts have no
+// glyph for but Twemoji has (❤ ⭐ ✨ ☺, the like-count ♥). Text the
+// fonts can draw, Vietnamese included, stays on the text path.
 func looksLikeEmoji(cluster string) bool {
 	r, _ := utf8.DecodeRuneInString(cluster)
-	return r >= 0x1F000
+	if r >= 0x1F000 {
+		return true
+	}
+	if fontHas(r) {
+		return false
+	}
+	_, ok := twemojiPNG(emojiKey(cluster))
+	return ok
 }
 
 // scaleImage is a tiny nearest-neighbour scaler — good enough for
@@ -403,8 +461,8 @@ func scaleImage(src image.Image, w, h int) *image.RGBA {
 }
 
 // drawTextLine draws one line of text at (x, y). Emoji grapheme clusters
-// whose leading rune is >= U+1F000 are composited as Twemoji PNGs inline;
-// emote placeholders are swapped for their image from emotes.
+// (looksLikeEmoji) are composited as Twemoji PNGs inline; emote
+// placeholders are swapped for their image from emotes.
 func drawTextLine(img *image.RGBA, text string, x, y int, f *opentype.Font, size float64, col color.Color, emotes []image.Image) {
 	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72})
 	if err != nil {
@@ -412,7 +470,7 @@ func drawTextLine(img *image.RGBA, text string, x, y int, f *opentype.Font, size
 	}
 	defer face.Close()
 
-	if !strings.ContainsFunc(text, func(r rune) bool { return r >= 0x1F000 || isPUA(r) }) {
+	if !strings.ContainsFunc(text, func(r rune) bool { return r >= 0x1F000 || isPUA(r) || !fontHas(r) }) {
 		// Fast path: no emoji in the line.
 		(&xfont.Drawer{
 			Dst:  img,

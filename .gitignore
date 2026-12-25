@@ -5,6 +5,9 @@
 # Local downloads (do not commit user content)
 /downloads/
 
+# Local notes that name real sites and titles (see AGENTS.md)
+*.local.md
+
 # Atomic-write tempfiles
 *.part
 

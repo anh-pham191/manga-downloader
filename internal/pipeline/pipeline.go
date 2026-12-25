@@ -356,8 +356,8 @@ func executeTask(ctx context.Context, t Task, scratchRoot string, opts Opts, fet
 	return missing, os.WriteFile(filepath.Join(chDir, ".ok"), nil, 0o644)
 }
 
-// writeComments scrapes the chapter's comments and renders them as PNG
-// under the legacy name; ConvertDir turns it into
+// writeComments scrapes the chapter's comments and writes them as its
+// comments page (comments.WritePage); ConvertDir turns it into
 // layout.CommentsFilename (zzz-comments.avif) with the pages. A chapter
 // with no comments gets no comments page.
 func writeComments(ctx context.Context, t Task, chDir string, opts Opts) error {
@@ -365,18 +365,10 @@ func writeComments(ctx context.Context, t Task, chDir string, opts Opts) error {
 	if err != nil {
 		return fmt.Errorf("scrape %s: %w", t.Folder, err)
 	}
-	if len(cs) == 0 {
-		return nil
-	}
-	f, err := os.Create(filepath.Join(chDir, layout.LegacyCommentsFilename))
-	if err != nil {
-		return err
-	}
-	if err := comments.Render(cs, f); err != nil {
-		f.Close()
+	if err := comments.WritePage(chDir, cs); err != nil {
 		return fmt.Errorf("render %s: %w", t.Folder, err)
 	}
-	return f.Close()
+	return nil
 }
 
 // countImagePages counts the image pages FetchChapterImages left in

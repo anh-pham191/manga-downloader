@@ -26,6 +26,7 @@ Read the folder's instructions file before editing there.
 | [`internal/site/comicservice/`](./internal/site/comicservice/AGENTS.md) | Adapter for "ComicService.asmx" platform sites: JSON chapter list, chapter numbers from `chapter_num`, page images and their CDN Referer. |
 | [`internal/gdrive/`](./internal/gdrive/AGENTS.md) | Downloading a shared Google Drive file; a Drive 403 is a refusal, not Cloudflare expiry. |
 | [`internal/pdfpages/`](./internal/pdfpages/AGENTS.md) | Turning a PDF into numbered page images with poppler: which pages keep their original bytes and which are rendered. |
+| [`internal/packpages/`](./internal/packpages/AGENTS.md) | `pack-pages`: hand-collected chapter folders and their `comments.json` packed into the archive; never replaces a chapter. |
 
 ## What's already settled (don't relitigate)
 
@@ -176,6 +177,9 @@ rendered as `zzz-comments.png` (`layout.LegacyCommentsFilename`) and
 converted with the pages to `zzz-comments.avif`
 (`layout.CommentsFilename`). `layout.IsCommentsEntry` accepts both
 names, because an archive restored from before AVIF still holds the PNG.
+`pack-pages` also writes per-page comments pages (`003_comments.avif`);
+those are neither pages nor the chapter's comments (see
+[`internal/packpages/AGENTS.md`](./internal/packpages/AGENTS.md)).
 
 - **Replies are scraped one level deep.** A top-level comment with a
   "N phản hồi" expander gets `Comment.Replies` from the same endpoint
@@ -264,6 +268,9 @@ names, because an archive restored from before AVIF still holds the PNG.
   placeholders ("the source site", "<manga-url>", etc.) in README,
   AGENTS, PLAN, code comments, and commit messages. If you need to
   test, use `example.com` and "Sample Manga" in fixtures.
+- **Finding a title the registry doesn't have:** read
+  `SOURCES.local.md` in the repo root if it exists. It is gitignored
+  because it names real sites; keep those names out of tracked files.
 
 ## Post-download packaging
 

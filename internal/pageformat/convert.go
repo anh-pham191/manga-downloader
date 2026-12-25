@@ -290,6 +290,18 @@ func decodeFile(path string, format Format) (image.Image, error) {
 	if err != nil {
 		return nil, ioError{err}
 	}
+	return decodeBytes(b, format)
+}
+
+// DecodeStill decodes a JPEG, PNG, WebP or GIF still from its bytes,
+// sniffing the format (Sniff) rather than trusting a file name. A GIF
+// gives its first frame on the full logical screen; animated WebP and
+// any other format are errors.
+func DecodeStill(b []byte) (image.Image, error) {
+	return decodeBytes(b, Sniff(b))
+}
+
+func decodeBytes(b []byte, format Format) (image.Image, error) {
 	switch format {
 	case JPEG:
 		return jpeg.Decode(bytes.NewReader(b))

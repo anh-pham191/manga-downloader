@@ -39,6 +39,8 @@ func main() {
 		os.Exit(runFinish(os.Args[2:], false))
 	case "set-token":
 		os.Exit(runSetToken(os.Args[2:]))
+	case "pack-pages":
+		os.Exit(runPackPages(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	mode, ok := parseMode(os.Args[1])
 	if !ok {
@@ -260,6 +262,8 @@ func usage() {
   downloader unfinish      <name>                clear the finished mark
   downloader set-token     [--out root] [--cookies path] (<host> | --kind kind) <value>
                                                  set a site's cf_clearance (--kind: the one host registered with that kind)
+  downloader pack-pages    --name <name> --pages <dir> [--out root] [--from N] [--to M]
+                                                 pack hand-collected chapter folders (and their comments.json) into <name>.cbz
 
 flags:
   --out string           root directory (default: ~/Documents/Manga)

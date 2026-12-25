@@ -1,6 +1,8 @@
 package pageformat
 
 import (
+	"image"
+	"image/color/palette"
 	"os"
 	"testing"
 )
@@ -37,5 +39,29 @@ func TestSniff(t *testing.T) {
 				t.Fatalf("Sniff = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestDecodeStill(t *testing.T) {
+	if _, err := DecodeStill(fixture(t, "tiny.webp")); err != nil {
+		t.Errorf("webp: %v", err)
+	}
+	if _, err := DecodeStill(pngBytes(t)); err != nil {
+		t.Errorf("png: %v", err)
+	}
+	img, err := DecodeStill(offsetGIF(t))
+	if err != nil {
+		t.Fatalf("gif: %v", err)
+	}
+	if b := img.Bounds(); b != image.Rect(0, 0, 20, 10) {
+		t.Errorf("gif bounds %v, want the 20x10 logical screen", b)
+	}
+	r1, g1, b1, _ := img.At(6, 3).RGBA()
+	r2, g2, b2, _ := palette.Plan9[1].RGBA()
+	if r1 != r2 || g1 != g2 || b1 != b2 {
+		t.Error("gif pixel is not from the first frame")
+	}
+	if _, err := DecodeStill([]byte("not an image")); err == nil {
+		t.Error("want an error for bytes that are not an image")
 	}
 }
